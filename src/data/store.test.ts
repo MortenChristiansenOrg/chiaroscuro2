@@ -315,4 +315,19 @@ describe("JsonDataStore", () => {
     expect(next.settingsUnreadable()).toBe(true);
     await next.destroy();
   });
+
+  it("treats empty or repeated ids in a collection as lost data", async () => {
+    await store.setSetting("x", 1);
+    store.acknowledgeSettingsUnreadable();
+    await store.destroy();
+    for (const rows of [[{ id: "" }], [{ id: "1" }, { id: "1" }]]) {
+      fs.writeFileSync(path.join(dataDir, "tabs.json"), JSON.stringify(rows));
+      const next = new JsonDataStore(dataDir);
+      await next.initialize();
+      next.collection("tabs");
+      expect(next.settingsUnreadable()).toBe(true);
+      next.acknowledgeSettingsUnreadable();
+      await next.destroy();
+    }
+  });
 });

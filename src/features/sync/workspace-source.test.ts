@@ -517,4 +517,49 @@ describe("workspace sync source", () => {
       { url: "https://example.com/saved", title: "https://example.com/saved" },
     ]);
   });
+
+  it("fixes a tab at the synced address when another machine stops it following browsing", async () => {
+    const service = createFakeAppDataService();
+    const a = await machine(service).boot();
+    const tabId = await a.bookmark("https://example.com/start");
+    await a.commands.send("tab-customization:set-fixed-address-disabled", {
+      tabId,
+      disabled: true,
+    });
+    const tab = getTab(tabId);
+    if (tab) tab.url = "https://example.com/later";
+    await a.commands.send(WORKSPACES_SET_SYNCED, { workspaceId: a.workspace().id, synced: true });
+    await a.engine.run();
+    const { key, value } = remote(service);
+    expect(value.tabs[tabId]).toMatchObject({ url: "https://example.com/later" });
+    const tabs = value.tabs as Record<string, Record<string, unknown>>;
+    service.write(NS, key, {
+      ...value,
+      tabs: { [tabId]: { ...tabs[tabId], fixedAddressDisabled: false } },
+    });
+    await a.engine.run();
+    expect(a.engine.hasLocalChanges()).toBe(false);
+    await a.engine.run();
+    expect(remote(service).value.tabs[tabId]).toMatchObject({
+      url: "https://example.com/later",
+      fixedAddressDisabled: false,
+    });
+  });
+
+  it("gives a tab moved into a synced workspace a key of its own", async () => {
+    const service = createFakeAppDataService();
+    const a = await machine(service).boot();
+    const tabId = await a.bookmark("https://example.com/one");
+    const other = (await a.commands.send("workspaces:create", {
+      name: "Other",
+      color: "red",
+      icon: "O",
+    })) as WorkspaceId;
+    await a.commands.send(WORKSPACES_SET_SYNCED, { workspaceId: other, synced: true });
+    await a.commands.send("tabs:set-workspace", { tabId, workspaceId: other });
+    await a.engine.run();
+    const keys = Object.keys(remote(service).value.tabs);
+    expect(keys).toHaveLength(1);
+    expect(keys[0]).not.toBe(tabId);
+  });
 });

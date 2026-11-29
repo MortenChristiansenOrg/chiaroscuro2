@@ -705,7 +705,8 @@ export default defineFeature<Deps>({
     commands.handle(TABS_SET_WORKSPACE, (payload) => {
       const tab = tabs.get(payload.tabId);
       if (!tab) return;
-      if (tab.workspaceId !== payload.workspaceId) syncIds.delete(tab.id);
+      // A fresh key in its new workspace, so it can't share one with a tab already there.
+      if (tab.workspaceId !== payload.workspaceId) syncIds.set(tab.id, crypto.randomUUID());
       tab.workspaceId = payload.workspaceId;
       events.emit(TABS_UPDATED, { tab: tabSnapshot(tab) });
       scheduleListChanged();
@@ -875,8 +876,11 @@ export async function start(deps: Deps): Promise<void> {
       if (tab.workspaceId === activeWsId && !firstTabInActiveWs) {
         firstTabInActiveWs = tabId;
       }
-    } catch {
-      // Skip tabs that fail to restore (e.g., invalid URLs)
+    } catch (error) {
+      // Skip tabs that fail to restore (e.g., invalid URLs). A tab that is gone mustn't read
+      // as removed to sync.
+      logWarn("tabs", "restore tab")(error);
+      dataStore.reportLoss?.();
     }
   }
 
@@ -951,7 +955,7 @@ export interface SyncedTab {
   favicon: string;
   folderId: FolderId | null;
   order: number;
-  /** False when only other properties changed, so a page that left its address stays. */
+  /** False when only other properties changed, so a page that follows browsing stays. */
   addressChanged: boolean;
 }
 
@@ -1010,11 +1014,9 @@ export async function applySyncedTab(
     titleUrls.delete(tab.id);
   }
   const followsBrowsing = deps.getCustomization(tab.id)?.fixedAddressDisabled ?? false;
-  if (!synced.addressChanged) {
-    // Keep the address, and the page shown.
-  } else if (followsBrowsing) {
+  if (followsBrowsing) {
     fixedUrls.set(tab.id, fixedUrls.get(tab.id) ?? synced.url);
-    if (tab.url !== synced.url) {
+    if (synced.addressChanged && tab.url !== synced.url) {
       tab.url = synced.url;
       if (!unloaded) {
         tab.loading = true;

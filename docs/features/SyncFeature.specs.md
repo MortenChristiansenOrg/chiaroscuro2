@@ -40,8 +40,10 @@ JSON documents with revisions. Sync is optional and off until a machine is conne
     differently on both sides, or an edit on one side and removal on the other, is a
     conflict. The local version stays in use and nothing is uploaded or applied for it
     until the user chooses "Keep this machine's version" or "Use the other machine's
-    version". Choosing is refused if either version changed since it was shown, including
-    when the same conflict was already settled.
+    version". The chosen version wins wherever both changed the same thing; what only the
+    other side changed is kept, unless together they don't make a valid version, in which
+    case the chosen version is used as it is. Choosing is refused if either version changed
+    since it was shown, including when the same conflict was already settled.
 - Removing an item removes it everywhere. The service keeps removals as tombstones, so a
   machine that was offline and didn't change the item removes it too instead of restoring
   it. A machine without sync history for an item (first connection, or reconnecting with
@@ -161,7 +163,20 @@ JSON documents with revisions. Sync is optional and off until a machine is conne
   a collection whose rows can't all be loaded counts as lost too.
 - Each machine keeps its own ids for tabs and folders it created from another machine's
   version, and remembers the other machine's key for them (`syncId`). A tab moved to another
-  workspace forgets it.
+  workspace gets a new key, so it never shares one with a tab already there. Deleting a
+  workspace moves its tabs to another workspace as before; if that one syncs, they sync with
+  it.
+- A synced tab's icon is a web address or an inline image; anything else isn't synced or
+  accepted.
+- A bookmarked tab that can't be restored at startup counts as lost local data, so it isn't
+  read as removed.
+- An item counts as synced only once this machine's data is saved: if saving an applied
+  version failed, the next run saves it before recording it.
+- Local changes that the last run already saw (an open conflict, a refused upload) don't
+  start another run; the next scheduled run looks at them again.
+- After history is forgotten (a new key, a reset service or lost local data), a tab or folder
+  removed elsewhere in the meantime can come back, as the first sync combines both sides
+  without knowing what was removed.
 
 ## Documents
 
@@ -209,9 +224,10 @@ and the debug server's command history redacts it.
 
 1. Settings → Sync lists the item under Needs attention with both machines' versions
    described ("Changed on this machine and on another.").
-2. Select Keep this machine's version or Use the other machine's version. That version
-   replaces the other everywhere. If either changed since it was shown, the choice is
-   refused and the list shows the item as it is now.
+2. Select Keep this machine's version or Use the other machine's version. That version wins
+   everywhere for what both changed; other changes from either side are kept. If either
+   changed since it was shown, the choice is refused and the list shows the item as it is
+   now.
 
 ### Sync a workspace
 

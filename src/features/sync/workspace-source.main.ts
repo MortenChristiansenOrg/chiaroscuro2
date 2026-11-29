@@ -51,7 +51,10 @@ const TabRecordSchema = z.strictObject({
     .max(8192)
     .refine(isSyncableUrl, "isn't a web address this browser opens from sync"),
   title: z.string().max(4096),
-  favicon: z.string().max(MAX_FAVICON_LENGTH),
+  favicon: z
+    .string()
+    .max(MAX_FAVICON_LENGTH)
+    .refine(isSyncableIcon, "isn't an icon address this browser shows from sync"),
   folder: Key.nullable(),
   order: z.number().finite(),
   customTitle: z.string().max(4096).nullable(),
@@ -113,6 +116,11 @@ function isSyncableUrl(url: string): boolean {
   }
 }
 
+/** Icons from another machine load in the browser's own interface: web or inline images only. */
+function isSyncableIcon(icon: string): boolean {
+  return icon === "" || icon.startsWith("data:image/") || isSyncableUrl(icon);
+}
+
 function asRecord(value: JsonValue | null): Partial<WorkspaceRecord> | null {
   return typeof value === "object" && value !== null && !Array.isArray(value)
     ? (value as Partial<WorkspaceRecord>)
@@ -163,7 +171,10 @@ function snapshot(ws: Workspace, previous: JsonValue | null): WorkspaceRecord {
     // The page shown may be another than the saved address; its title and icon aren't this one's.
     const showing = (getTabPageUrl(tab.id) ?? tab.url) === url;
     const placeholder = url.slice(0, 4096);
-    const favicon = showing && tab.favicon.length <= MAX_FAVICON_LENGTH ? tab.favicon : "";
+    const favicon =
+      showing && tab.favicon.length <= MAX_FAVICON_LENGTH && isSyncableIcon(tab.favicon)
+        ? tab.favicon
+        : "";
     const customization = getCustomization(tab.id);
     record.tabs[key] = {
       url,
@@ -207,6 +218,9 @@ export function createWorkspaceSource(deps: { dataStore: DataStore }): SyncSourc
       return result;
     },
     tracks: (key) => findWorkspace(key) !== undefined,
+    flush: async () => {
+      await deps.dataStore.flush?.();
+    },
     parse(key, value) {
       checkVersion(value);
       if (!Key.safeParse(key).success)

@@ -36,6 +36,11 @@ export interface SyncSource {
    * change made meanwhile is never overwritten.
    */
   apply(key: string, value: JsonValue | null, expected: JsonValue | null): Promise<void>;
+  /**
+   * Save local data that may still be waiting to be written, or throw. Called before an item
+   * counts as synced without being applied, as when an earlier apply's save failed.
+   */
+  flush?(): Promise<void>;
 }
 
 export class LocalChangedError extends Error {
@@ -117,6 +122,9 @@ const MARKER = { namespace: "meta", key: "history" } as const;
 const MAX_ATTEMPTS = 3;
 
 interface Conflict {
+  /** The version both sides started from, and the last one synced, for checking a merge. */
+  base: JsonValue | null;
+  previous: JsonValue | null;
   local: JsonValue | null;
   remoteRevision: number;
   remoteValue: JsonValue | null;
@@ -139,6 +147,8 @@ export class SyncEngine {
   /** Service items this machine doesn't sync, per namespace, as of the last run. */
   private readonly available = new Map<string, Map<string, JsonValue>>();
   private stopped = false;
+  /** Local items as the last run read them (JSON; `null` when absent), by id. */
+  private lastRead: Map<string, string> | undefined;
   /** Whether history changed since it was last saved. */
   private dirty = false;
 
@@ -157,16 +167,28 @@ export class SyncEngine {
 
   /** Whether any local item differs from what was last synced, without asking the service. */
   hasLocalChanges(): boolean {
+    // An item the last run already saw as it is now, such as one in conflict or one the service
+    // refused, waits for the next scheduled run instead of starting one on every local event.
+    const seen = (id: string, value: JsonValue | null) =>
+      this.lastRead !== undefined && this.lastRead.get(id) === JSON.stringify(value);
     for (const source of this.sources) {
       const local = this.read(source);
       const prefix = `${source.namespace}/`;
-      for (const [key, value] of local)
-        if (!jsonEqual(value, this.state.records[prefix + key]?.base ?? null)) return true;
+      for (const [key, value] of local) {
+        const id = prefix + key;
+        if (!jsonEqual(value, this.state.records[id]?.base ?? null) && !seen(id, value))
+          return true;
+      }
       for (const id of Object.keys(this.state.records)) {
         if (!id.startsWith(prefix)) continue;
         const key = id.slice(prefix.length);
         // An item no longer synced here only loses its history, which can wait for a run.
-        if (this.state.records[id]?.base !== null && !local.has(key) && this.tracks(source, key))
+        if (
+          this.state.records[id]?.base !== null &&
+          !local.has(key) &&
+          this.tracks(source, key) &&
+          !seen(id, null)
+        )
           return true;
       }
     }
@@ -190,6 +212,17 @@ export class SyncEngine {
   private read(source: SyncSource): Map<string, JsonValue> {
     const prefix = `${source.namespace}/`;
     return source.read((key) => this.state.records[prefix + key]?.base ?? null);
+  }
+
+  /** Whether the source's local data is saved; otherwise the item waits, with an issue. */
+  private async saved(source: SyncSource, id: string, label: string): Promise<boolean> {
+    try {
+      await source.flush?.();
+      return true;
+    } catch (error) {
+      this.issue(id, label, "not-applied", message(error));
+      return false;
+    }
   }
 
   private valid(source: SyncSource, key: string, value: JsonValue, previous: JsonValue | null) {
@@ -226,10 +259,14 @@ export class SyncEngine {
         if ((await this.currentMarker()) !== this.state.marker)
           throw new Error("The sync service changed while syncing. Sync tries again later.");
       }
+      const lastRead = new Map<string, string>();
+      this.lastRead = lastRead;
       for (const source of this.sources) {
         this.guard();
         const remote = snapshot.get(source.namespace) ?? new Map<string, RemoteEntry>();
         const local = this.read(source);
+        for (const [key, value] of local)
+          lastRead.set(`${source.namespace}/${key}`, JSON.stringify(value));
         const available = new Map<string, JsonValue>();
         const prefix = `${source.namespace}/`;
         const keys = new Set([
@@ -242,6 +279,7 @@ export class SyncEngine {
             .map((id) => id.slice(prefix.length)),
         ]);
         for (const key of keys) {
+          if (!local.has(key)) lastRead.set(prefix + key, "null");
           if (!local.has(key) && !this.tracks(source, key)) {
             this.untracked(source, key, remote.get(key) ?? null, available);
             continue;
@@ -417,13 +455,28 @@ export class SyncEngine {
       throw new Error("It no longer syncs on this machine.");
     }
     if (!jsonEqual(local, seen.local)) throw changed();
+    // The chosen version wins where both changed the same thing; what only the other side
+    // changed is kept, unless together they don't make a valid version.
+    const chosen = keep === "this-machine" ? local : seen.remoteValue;
+    const combined = merge3(
+      seen.base ?? undefined,
+      local,
+      seen.remoteValue,
+      keep === "this-machine" ? "local" : "remote",
+    );
+    const value =
+      combined.merged &&
+      combined.value !== undefined &&
+      this.valid(source, key, combined.value as JsonValue, seen.previous)
+        ? (combined.value as JsonValue)
+        : chosen;
     try {
-      if (keep === "other-machine") {
-        await source.apply(key, seen.remoteValue, local);
+      if (!jsonEqual(value, local)) await source.apply(key, value, local);
+      if (jsonEqual(value, seen.remoteValue))
         this.record(id, seen.remoteRevision, seen.remoteValue, seen.remote);
-      } else if (local !== null) {
-        const entry = await this.client.put(source.namespace, key, local, seen.remoteRevision);
-        this.record(id, entry.revision, local, remoteFingerprint(entry));
+      else if (value !== null) {
+        const entry = await this.client.put(source.namespace, key, value, seen.remoteRevision);
+        this.record(id, entry.revision, value, remoteFingerprint(entry));
       } else if (seen.remoteValue !== null) {
         const entry = await this.client.remove(source.namespace, key, seen.remoteRevision);
         this.record(id, entry.revision, null, remoteFingerprint(entry));
@@ -505,6 +558,8 @@ export class SyncEngine {
     if (!remoteChanged || remote === null)
       return this.upload(source, key, local, remote, label, attempt);
     if (jsonEqual(local, remoteValue)) {
+      // Possibly applied by an earlier run whose save failed; synced only once saved.
+      if (!(await this.saved(source, id, label))) return;
       this.record(id, remoteRevision, remoteValue, remoteRaw);
       this.clear(id);
       return;
@@ -535,7 +590,15 @@ export class SyncEngine {
     // Names both versions as shown, and this connection's history, so a choice can't apply
     // to anything else.
     const version = fingerprint([this.state.marker, remoteRevision, remoteRaw, local]);
-    this.conflicts.set(id, { local, remoteRevision, remoteValue, remote: remoteRaw, version });
+    this.conflicts.set(id, {
+      base,
+      previous,
+      local,
+      remoteRevision,
+      remoteValue,
+      remote: remoteRaw,
+      version,
+    });
     this.issue(
       id,
       label,
@@ -564,6 +627,8 @@ export class SyncEngine {
     try {
       this.guard();
       if (!jsonEqual(value, expected)) await source.apply(key, value, expected);
+      // Already the same here, possibly applied by a run whose save failed.
+      else await source.flush?.();
     } catch (error) {
       if (error instanceof StoppedError) throw error;
       // A change made here meanwhile is reconciled on the next run.

@@ -18,6 +18,8 @@ export interface DataStore {
    */
   settingsUnreadable?(): boolean;
   acknowledgeSettingsUnreadable?(): void;
+  /** Record that saved data couldn't be restored, as `settingsUnreadable` reports. */
+  reportLoss?(): void;
 
   /** Write pending collection changes to disk now; throws when one can't be written. */
   flush?(): Promise<void>;

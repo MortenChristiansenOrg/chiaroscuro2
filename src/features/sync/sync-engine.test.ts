@@ -843,4 +843,61 @@ describe("SyncEngine with items each machine chooses to sync", () => {
     expect(service.value(NS, "one")).toEqual({ name: "One changed" });
     expect(service.value(NS, "two")).toEqual({ name: "Two" });
   });
+
+  it("keeps what only the other side changed when a conflict is settled", async () => {
+    const service = createFakeAppDataService();
+    const a = machine(service);
+    const b = machine(service);
+    a.items.set("one", { name: "x", note: "", color: "red" });
+    await a.engine.run();
+    await b.engine.run();
+    a.items.set("one", { name: "A", note: "from A", color: "red" });
+    b.items.set("one", { name: "B", note: "", color: "blue" });
+    await a.engine.run();
+    await b.engine.run();
+    await b.engine.resolve(`${NS}/one`, "other-machine", version(b));
+    // The other machine's name wins; this machine's color, which nobody else changed, stays.
+    expect(b.items.get("one")).toEqual({ name: "A", note: "from A", color: "blue" });
+    expect(service.value(NS, "one")).toEqual({ name: "A", note: "from A", color: "blue" });
+    await a.engine.run();
+    expect(a.items.get("one")).toEqual({ name: "A", note: "from A", color: "blue" });
+  });
+
+  it("counts an item as synced only once the source saved it", async () => {
+    const service = createFakeAppDataService();
+    const a = machine(service);
+    const b = machine(service);
+    a.items.set("one", { name: "x" });
+    await a.engine.run();
+    const source = (b.engine as unknown as { sources: SyncSource[] }).sources[0] as SyncSource;
+    let full = true;
+    source.flush = async () => {
+      if (full) throw new Error("ENOSPC: no space left on device");
+    };
+    // Already the same here, as after an apply whose save failed.
+    b.items.set("one", { name: "x" });
+    await b.engine.run();
+    expect(b.state.records[`${NS}/one`]).toBeUndefined();
+    expect(b.engine.getIssues()).toMatchObject([{ kind: "not-applied" }]);
+    full = false;
+    await b.engine.run();
+    expect(b.state.records[`${NS}/one`]).toMatchObject({ base: { name: "x" } });
+  });
+
+  it("doesn't ask for another run while an item stays as the last run saw it", async () => {
+    const service = createFakeAppDataService();
+    const a = machine(service);
+    const b = machine(service);
+    a.items.set("one", { name: "x" });
+    await a.engine.run();
+    await b.engine.run();
+    a.items.set("one", { name: "A" });
+    b.items.set("one", { name: "B" });
+    await a.engine.run();
+    await b.engine.run();
+    expect(b.engine.getIssues()).toMatchObject([{ kind: "conflict" }]);
+    expect(b.engine.hasLocalChanges()).toBe(false);
+    b.items.set("one", { name: "B2" });
+    expect(b.engine.hasLocalChanges()).toBe(true);
+  });
 });

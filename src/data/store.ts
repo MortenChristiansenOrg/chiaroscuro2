@@ -26,14 +26,15 @@ class JsonCollection<T> extends MemoryCollection<T> {
     if (fs.existsSync(filePath)) {
       try {
         const data: unknown = JSON.parse(fs.readFileSync(filePath, "utf-8"));
+        const ids = new Set<string>();
         if (
           !Array.isArray(data) ||
-          !data.every(
-            (row) =>
-              typeof row === "object" &&
-              row !== null &&
-              typeof (row as { id?: unknown }).id === "string",
-          )
+          !data.every((row) => {
+            const id = typeof row === "object" && row !== null ? (row as { id?: unknown }).id : 0;
+            if (typeof id !== "string" || !id || ids.has(id)) return false;
+            ids.add(id);
+            return true;
+          })
         )
           // A row that would be skipped reads as removed, so the whole file counts as lost.
           throw new Error("A collection must be a JSON array of documents with ids.");
@@ -277,6 +278,10 @@ export class JsonDataStore implements DataStore {
 
   async getSetting<T>(key: string): Promise<T | undefined> {
     return this.settings[key] as T | undefined;
+  }
+
+  reportLoss(): void {
+    this.recordLoss();
   }
 
   settingsUnreadable(): boolean {

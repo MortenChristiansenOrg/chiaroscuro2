@@ -28,22 +28,30 @@ export function jsonEqual(a: Value, b: Value): boolean {
 export type MergeResult = { merged: true; value: Value } | { merged: false };
 
 /**
- * Three-way merge of two versions that both changed since `base`. Objects merge property by
+ * Three-way merge of two versions that both changed since `base`. With `prefer`, a conflict
+ * takes that side's value instead of failing, so changes only the other side made are kept. Objects merge property by
  * property, so changes to different properties combine. A property both sides changed to
  * different values is a conflict, and so is anything that isn't an object on both sides.
  * An absent base (`undefined`) merges two independently created objects the same way.
  */
-export function merge3(base: Value, local: Value, remote: Value): MergeResult {
+export function merge3(
+  base: Value,
+  local: Value,
+  remote: Value,
+  prefer?: "local" | "remote",
+): MergeResult {
   if (jsonEqual(local, remote)) return { merged: true, value: local };
   if (jsonEqual(local, base)) return { merged: true, value: remote };
   if (jsonEqual(remote, base)) return { merged: true, value: local };
   if (!isRecord(local) || !isRecord(remote) || !(base === undefined || isRecord(base)))
-    return { merged: false };
+    return prefer
+      ? { merged: true, value: prefer === "local" ? local : remote }
+      : { merged: false };
   // Built without a prototype, so any JSON property name is just data.
   const result: { [key: string]: JsonValue } = Object.create(null);
   const keys = new Set([...Object.keys(local), ...Object.keys(remote), ...Object.keys(base ?? {})]);
   for (const key of keys) {
-    const merged = merge3(own(base, key), own(local, key), own(remote, key));
+    const merged = merge3(own(base, key), own(local, key), own(remote, key), prefer);
     if (!merged.merged) return merged;
     if (merged.value !== undefined) result[key] = merged.value;
   }
