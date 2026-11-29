@@ -619,4 +619,40 @@ describe("workspace sync source", () => {
     expect(getTab(existing)?.order).toBe(0);
     expect(a.workspace().syncId).toBeUndefined();
   });
+
+  it("keeps folders when the workspace stops syncing during an apply", async () => {
+    const service = createFakeAppDataService();
+    const a = await machine(service).boot();
+    await a.bookmark("https://example.com/existing");
+    await a.commands.send("folders:create", {});
+    await a.commands.send(WORKSPACES_SET_SYNCED, { workspaceId: a.workspace().id, synced: true });
+    await a.engine.run();
+    const { key, value } = remote(service);
+    // Another machine removed the folder and added a tab.
+    service.write(NS, key, {
+      ...value,
+      folders: {},
+      tabs: {
+        ...(value.tabs as object),
+        added: {
+          url: "https://example.com/added",
+          title: "Added",
+          favicon: "",
+          folder: null,
+          order: 5,
+          customTitle: null,
+          fixedAddressDisabled: false,
+        },
+      },
+    });
+    vi.mocked(a.platform.createTab).mockImplementationOnce(async () => {
+      await a.commands.send(WORKSPACES_SET_SYNCED, {
+        workspaceId: a.workspace().id,
+        synced: false,
+      });
+      return crypto.randomUUID() as TabId;
+    });
+    await a.engine.run();
+    expect(getFoldersForWorkspace(a.workspace().id)).toHaveLength(1);
+  });
 });

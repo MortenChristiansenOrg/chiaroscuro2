@@ -959,4 +959,26 @@ describe("SyncEngine with items each machine chooses to sync", () => {
     expect(service.value(NS, "one")).toEqual({ name: "A" });
     expect(b.engine.getIssues()).toMatchObject([{ kind: "conflict" }]);
   });
+
+  it("uploads no conflict choice for an item that stopped syncing while saving", async () => {
+    const service = createFakeAppDataService();
+    const a = choosy(service);
+    const b = choosy(service);
+    a.items.set("one", { name: "x" });
+    a.tracked.add("one");
+    await a.engine.run();
+    await b.engine.run();
+    await b.engine.add(NS, "one");
+    a.items.set("one", { name: "A" });
+    b.items.set("one", { name: "B" });
+    await a.engine.run();
+    await b.engine.run();
+    const source = (b.engine as unknown as { sources: SyncSource[] }).sources[0] as SyncSource;
+    source.flush = async () => {
+      b.tracked.delete("one");
+    };
+    await b.engine.resolve(`${NS}/one`, "this-machine", version(b));
+    expect(service.value(NS, "one")).toEqual({ name: "A" });
+    expect(b.state.records[`${NS}/one`]).toBeUndefined();
+  });
 });

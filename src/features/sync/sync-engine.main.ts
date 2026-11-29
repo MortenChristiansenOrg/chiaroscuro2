@@ -477,15 +477,16 @@ export class SyncEngine {
         : chosen;
     try {
       if (!jsonEqual(value, local)) await source.apply(key, value, local);
-      // Stopped syncing here while it applied: nothing uploads, and its history goes.
+      // Only a saved version settles the conflict; otherwise it stays to be chosen again.
+      await source.flush?.();
+      // Stopped syncing here meanwhile: nothing uploads, and its history goes. Checked last
+      // before uploading, with nothing to wait for in between.
       if (!this.tracks(source, key)) {
         this.forget(id);
         this.clear(id);
         await this.save();
         return;
       }
-      // Only a saved version settles the conflict; otherwise it stays to be chosen again.
-      await source.flush?.();
       if (jsonEqual(value, seen.remoteValue))
         this.record(id, seen.remoteRevision, seen.remoteValue, seen.remote);
       else if (value !== null) {
@@ -676,10 +677,10 @@ export class SyncEngine {
     // Recreated here since the run read it: removing it everywhere would be wrong. The next
     // run uploads it.
     if (value === null && this.read(source).has(key)) return;
-    // Stopped syncing here while earlier items synced.
-    if (!this.tracks(source, key)) return;
     // Only a saved version uploads: after a crash, an unsaved one would read as edits undone.
     if (!(await this.saved(source, id, label, "not-uploaded"))) return;
+    // Stopped syncing here while earlier items synced, or while saving.
+    if (!this.tracks(source, key)) return;
     try {
       this.guard();
       const entry =

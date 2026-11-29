@@ -360,6 +360,8 @@ export function createWorkspaceSource(deps: { dataStore: DataStore }): SyncSourc
       await removeSyncedTab(tab.id);
     }
 
+    // Removing folders waits on nothing, so one check covers them all.
+    if (workspace && workspace.syncId !== key) throw new LocalChangedError();
     const removed = new Set<FolderId>();
     for (const [folderKey, folder] of localFolders)
       if (!Object.hasOwn(record.folders, folderKey)) {
