@@ -236,10 +236,7 @@ export class JsonDataStore implements DataStore {
   /** Throws when it can't be written; it is written again with the next save or flush. */
   private writeManifest() {
     this.manifestPending = true;
-    saveFile(
-      path.join(this.dataDir, COLLECTIONS_MANIFEST),
-      `${[...this.saved].join("\n")}\n`,
-    );
+    saveFile(path.join(this.dataDir, COLLECTIONS_MANIFEST), `${[...this.saved].join("\n")}\n`);
     this.manifestPending = false;
   }
 
