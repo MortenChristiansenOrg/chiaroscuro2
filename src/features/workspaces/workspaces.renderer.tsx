@@ -4,7 +4,7 @@ import { Icon } from "../../renderer/src/components/Icon";
 import { FA_SOLID_SEARCH } from "../../shared/fa-icon-search.generated";
 import type { FaSolidIcon } from "../../shared/fa-icons.generated";
 import type { WorkspaceId } from "../../shared/types";
-import type { SyncCommands, SyncedWorkspace } from "../sync/sync.shared";
+import type { SyncedWorkspace } from "../sync/sync.shared";
 import { useSyncStore } from "../sync/sync.store";
 import {
   WORKSPACES_CREATE,
@@ -25,8 +25,7 @@ type WorkspacesUsedCommands = Pick<
   | typeof WORKSPACES_UPDATE
   | typeof WORKSPACES_DELETE
   | typeof WORKSPACES_SET_SYNCED
-> &
-  Pick<SyncCommands, "sync:add-workspace">;
+>;
 
 function sendCommand<K extends keyof WorkspacesUsedCommands>(
   name: K,
@@ -483,6 +482,16 @@ export interface WorkspaceSwitcherProps {
   onEditorModeChange: (mode: "none" | "new" | WorkspaceId) => void;
 }
 
+/** Add a synced workspace, and say so when it can't be added. */
+function addSyncedWorkspace(ws: SyncedWorkspace) {
+  window.chiaroscuro.sendCommand("sync:add-workspace", { id: ws.id }).catch((error: unknown) => {
+    console.error(error);
+    // The bridge prefixes the main process's message with where it came from.
+    const text = (error instanceof Error ? error.message : String(error)).replace(/^.*Error: /, "");
+    window.alert(`Couldn't add the workspace “${ws.name}”. ${text}`);
+  });
+}
+
 /**
  * "Add synced workspace" lists the workspaces other machines sync that aren't on this one,
  * while sync is connected.
@@ -499,7 +508,7 @@ export function addSyncedWorkspaceItem(
       disabled: available.length === 0,
       submenu: available.map((ws) => ({
         label: ws.name,
-        onSelect: () => sendCommand("sync:add-workspace", { id: ws.id }),
+        onSelect: () => addSyncedWorkspace(ws),
       })),
     },
   ];

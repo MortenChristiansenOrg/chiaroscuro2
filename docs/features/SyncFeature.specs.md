@@ -130,7 +130,7 @@ JSON documents with revisions. Sync is optional and off until a machine is conne
   The list of workspaces to add is refreshed by every sync.
 - Adding a synced workspace creates it with the other machine's name, icon, color, folders and
   tabs, and switches to it. Its tabs load when first shown. If any part can't be created,
-  nothing is added and it can be tried again. Adding one again after stopping it creates
+  nothing is added, an alert says why, and it can be tried again. Adding one again after stopping it creates
   another copy. A synced workspace whose document this machine can't use isn't offered.
 - What syncs: the workspace's name, icon and color; its folders (name, parent folder, order);
   its bookmarked tabs (saved address, title, icon, folder, order) and each tab's customization
@@ -171,7 +171,13 @@ JSON documents with revisions. Sync is optional and off until a machine is conne
 - A bookmarked tab that can't be restored at startup counts as lost local data, so it isn't
   read as removed.
 - An item counts as synced only once this machine's data is saved: if saving an applied
-  version failed, the next run saves it before recording it.
+  version failed, the next run saves it before recording it, and a local change uploads only
+  once it is saved. A tab the user changes while another machine's version applies is left
+  as the user made it, and the next run reconciles it.
+- Restoring a bookmarked tab (Ctrl-R) goes to its current fixed address, including one
+  another machine's version set.
+- An unreadable collection file is never saved over: until it can be kept aside, changes to
+  that collection aren't saved.
 - Local changes that the last run already saw (an open conflict, a refused upload) don't
   start another run; the next scheduled run looks at them again.
 - After history is forgotten (a new key, a reset service or lost local data), a tab or folder

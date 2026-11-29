@@ -382,6 +382,27 @@ describe("WorkspaceSwitcher", () => {
       );
     });
 
+    it("says so when a synced workspace can't be added", async () => {
+      const alert = vi.spyOn(window, "alert").mockImplementation(() => {});
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      mockSendCommand.mockImplementation(((name: string) =>
+        name === "context-menu:show"
+          ? Promise.resolve(3)
+          : name === "sync:add-workspace"
+            ? Promise.reject(
+                new Error(
+                  "Error invoking remote method 'command': Error: It's no longer on the sync service.",
+                ),
+              )
+            : Promise.resolve()) as never);
+      showMenu();
+      await vi.waitFor(() =>
+        expect(alert).toHaveBeenCalledWith(
+          "Couldn't add the workspace “Home”. It's no longer on the sync service.",
+        ),
+      );
+    });
+
     it("stops syncing a synced workspace", async () => {
       choose(1);
       showMenu(makeWorkspace({ id: "ws-1" as WorkspaceId, name: "Work", syncId: "sync-work" }));

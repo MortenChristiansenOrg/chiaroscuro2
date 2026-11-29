@@ -148,12 +148,12 @@ export default defineFeature<Deps>({
       if (ws) ws.activeTabId = tabId;
     });
 
-    // Track original URLs when tabs are first bookmarked
+    // Track original URLs when tabs are first bookmarked, and follow a bookmark's fixed
+    // address when it changes, as when another machine's synced version moves it.
     events.on(TABS_UPDATED, (payload) => {
       const { tab } = payload;
-      if (tab.bookmarked && !originalUrls.has(tab.id)) {
-        originalUrls.set(tab.id, tab.url);
-      }
+      if (tab.bookmarked && tab.fixedUrl) originalUrls.set(tab.id, tab.fixedUrl);
+      else if (tab.bookmarked && !originalUrls.has(tab.id)) originalUrls.set(tab.id, tab.url);
     });
 
     let pendingHideAllTabsTimer: ReturnType<typeof setTimeout> | null = null;

@@ -330,4 +330,38 @@ describe("JsonDataStore", () => {
       await next.destroy();
     }
   });
+
+  it("saves nothing over an unreadable collection until it is kept aside", async () => {
+    await store.destroy();
+    const file = path.join(dataDir, "tabs.json");
+    fs.writeFileSync(file, "{ not json");
+    const rename = fs.renameSync;
+    const held = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      if (from === file) throw Object.assign(new Error("EIO: i/o error"), { code: "EIO" });
+      return rename(from, to);
+    });
+    const next = new JsonDataStore(dataDir);
+    await next.initialize();
+    await next.collection<TestDoc>("tabs").insert({ id: "1", name: "A", value: 1 });
+    await expect(next.flush()).rejects.toThrow("unreadable copy");
+    expect(fs.readFileSync(file, "utf8")).toBe("{ not json");
+    held.mockRestore();
+    await next.flush();
+    expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual([{ id: "1", name: "A", value: 1 }]);
+    expect(fs.readdirSync(dataDir).some((name) => name.startsWith("tabs.json.unreadable-"))).toBe(
+      true,
+    );
+    await next.destroy();
+  });
+
+  it("writes the collection manifest again until it is saved", async () => {
+    const manifest = path.join(dataDir, "collections.manifest");
+    fs.rmSync(manifest, { force: true });
+    fs.mkdirSync(manifest);
+    await store.collection<TestDoc>("tabs").insert({ id: "1", name: "A", value: 1 });
+    await expect(store.flush()).rejects.toThrow();
+    fs.rmdirSync(manifest);
+    await store.flush();
+    expect(fs.readFileSync(manifest, "utf8").split("\n")).toContain("tabs");
+  });
 });

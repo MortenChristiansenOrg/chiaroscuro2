@@ -215,12 +215,17 @@ export class SyncEngine {
   }
 
   /** Whether the source's local data is saved; otherwise the item waits, with an issue. */
-  private async saved(source: SyncSource, id: string, label: string): Promise<boolean> {
+  private async saved(
+    source: SyncSource,
+    id: string,
+    label: string,
+    kind: SyncIssue["kind"] = "not-applied",
+  ): Promise<boolean> {
     try {
       await source.flush?.();
       return true;
     } catch (error) {
-      this.issue(id, label, "not-applied", message(error));
+      this.issue(id, label, kind, message(error));
       return false;
     }
   }
@@ -472,6 +477,13 @@ export class SyncEngine {
         : chosen;
     try {
       if (!jsonEqual(value, local)) await source.apply(key, value, local);
+      // Stopped syncing here while it applied: nothing uploads, and its history goes.
+      if (!this.tracks(source, key)) {
+        this.forget(id);
+        this.clear(id);
+        await this.save();
+        return;
+      }
       if (jsonEqual(value, seen.remoteValue))
         this.record(id, seen.remoteRevision, seen.remoteValue, seen.remote);
       else if (value !== null) {
@@ -664,6 +676,8 @@ export class SyncEngine {
     if (value === null && this.read(source).has(key)) return;
     // Stopped syncing here while earlier items synced.
     if (!this.tracks(source, key)) return;
+    // Only a saved version uploads: after a crash, an unsaved one would read as edits undone.
+    if (!(await this.saved(source, id, label, "not-uploaded"))) return;
     try {
       this.guard();
       const entry =

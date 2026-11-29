@@ -22,6 +22,7 @@ import tabCustomization, {
 } from "../tab-customization/tab-customization.main";
 import { TAB_CUSTOMIZATION_SET_TITLE } from "../tab-customization/tab-customization.shared";
 import tabs, {
+  getAllTabs,
   getTab,
   getTabsForWorkspace,
   setTabFolderId,
@@ -434,6 +435,8 @@ describe("workspace sync source", () => {
     await expect(b.engine.add(NS, key)).rejects.toThrow("No window found");
     expect(getAllWorkspaces()).toHaveLength(1);
     expect(getAllWorkspaces().flatMap((ws) => getTabsForWorkspace(ws.id))).toEqual([]);
+    // Nor any tab under the workspace that was never created.
+    expect(getAllTabs().size).toBe(0);
 
     vi.mocked(b.platform.createTab).mockImplementation(async () => crypto.randomUUID() as TabId);
     await b.engine.add(NS, key);
@@ -561,5 +564,32 @@ describe("workspace sync source", () => {
     const keys = Object.keys(remote(service).value.tabs);
     expect(keys).toHaveLength(1);
     expect(keys[0]).not.toBe(tabId);
+  });
+
+  it("leaves a tab the user changes while another machine's version applies", async () => {
+    const service = createFakeAppDataService();
+    const a = await machine(service).boot();
+    const existing = await a.bookmark("https://example.com/existing");
+    await a.commands.send(WORKSPACES_SET_SYNCED, { workspaceId: a.workspace().id, synced: true });
+    await a.engine.run();
+    const { key, value } = remote(service);
+    const tabs = value.tabs as Record<string, Record<string, unknown>>;
+    // A new tab first, then a change to the existing one.
+    service.write(NS, key, {
+      ...value,
+      tabs: {
+        added: { ...tabs[existing], url: "https://example.com/added", order: 1 },
+        [existing]: { ...tabs[existing], order: 7 },
+      },
+    });
+    vi.mocked(a.platform.createTab).mockImplementationOnce(async () => {
+      // The user moves the existing tab while the new one is created.
+      const tab = getTab(existing);
+      if (tab) tab.order = 3;
+      return crypto.randomUUID() as TabId;
+    });
+    await a.engine.run();
+    expect(getTab(existing)?.order).toBe(3);
+    expect(a.engine.getIssues()).toEqual([]);
   });
 });

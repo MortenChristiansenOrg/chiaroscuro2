@@ -313,8 +313,23 @@ export function createWorkspaceSource(deps: { dataStore: DataStore }): SyncSourc
     const localTabs = new Map<string, Tab>();
     for (const tab of getTabsForWorkspace(workspaceId))
       if (!tab.builtIn && !isPinned(tab.id)) localTabs.set(getTabSyncKey(tab.id), tab);
+    // Applying waits on the browser, and the user may change a tab meanwhile. Each existing
+    // tab is checked just before it changes, so such an edit is never overwritten; the next
+    // run reconciles it.
+    const workspace =
+      local === null ? undefined : getAllWorkspaces().find((ws) => ws.id === workspaceId);
+    const unchanged = (tabKey: string) => {
+      if (!workspace) return;
+      const now = snapshot(workspace, local).tabs;
+      const current = Object.hasOwn(now, tabKey) ? now[tabKey] : undefined;
+      if (
+        !jsonEqual(current as JsonValue | undefined, syncedBefore[tabKey] as JsonValue | undefined)
+      )
+        throw new LocalChangedError();
+    };
     for (const [tabKey, tab] of Object.entries(record.tabs)) {
       const existing = localTabs.get(tabKey);
+      if (existing) unchanged(tabKey);
       const customization = {
         title: tab.customTitle,
         fixedAddressDisabled: tab.fixedAddressDisabled,
@@ -333,7 +348,9 @@ export function createWorkspaceSource(deps: { dataStore: DataStore }): SyncSourc
     }
     for (const tabKey of Object.keys(syncedBefore)) {
       const tab = localTabs.get(tabKey);
-      if (tab && !Object.hasOwn(record.tabs, tabKey)) await removeSyncedTab(tab.id);
+      if (!tab || Object.hasOwn(record.tabs, tabKey)) continue;
+      unchanged(tabKey);
+      await removeSyncedTab(tab.id);
     }
 
     const removed = new Set<FolderId>();

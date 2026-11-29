@@ -900,4 +900,41 @@ describe("SyncEngine with items each machine chooses to sync", () => {
     b.items.set("one", { name: "B2" });
     expect(b.engine.hasLocalChanges()).toBe(true);
   });
+
+  it("uploads nothing after a conflict choice if the item stopped syncing meanwhile", async () => {
+    const service = createFakeAppDataService();
+    const a = choosy(service);
+    const b = choosy(service);
+    a.items.set("one", { name: "x", color: "red" });
+    a.tracked.add("one");
+    await a.engine.run();
+    await b.engine.run();
+    await b.engine.add(NS, "one");
+    a.items.set("one", { name: "A", color: "red" });
+    b.items.set("one", { name: "B", color: "blue" });
+    await a.engine.run();
+    await b.engine.run();
+    const source = (b.engine as unknown as { sources: SyncSource[] }).sources[0] as SyncSource;
+    const apply = source.apply;
+    source.apply = async (key, value, expected) => {
+      await apply(key, value, expected);
+      b.tracked.delete(key);
+    };
+    await b.engine.resolve(`${NS}/one`, "other-machine", version(b));
+    expect(service.value(NS, "one")).toEqual({ name: "A", color: "red" });
+    expect(b.state.records[`${NS}/one`]).toBeUndefined();
+  });
+
+  it("uploads a local change only once the source saved it", async () => {
+    const service = createFakeAppDataService();
+    const a = machine(service);
+    const source = (a.engine as unknown as { sources: SyncSource[] }).sources[0] as SyncSource;
+    source.flush = async () => {
+      throw new Error("ENOSPC: no space left on device");
+    };
+    a.items.set("one", { name: "x" });
+    await a.engine.run();
+    expect(service.value(NS, "one")).toBeUndefined();
+    expect(a.engine.getIssues()).toMatchObject([{ kind: "not-uploaded" }]);
+  });
 });

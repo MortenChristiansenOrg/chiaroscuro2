@@ -9,6 +9,8 @@ const FLUSH_DELAY_MS = 100;
 class JsonCollection<T> extends MemoryCollection<T> {
   private dirty = false;
   private flushTimer: ReturnType<typeof setTimeout> | undefined;
+  /** An unreadable file that couldn't be moved aside yet; saving would destroy it. */
+  private unreadable: string | undefined;
 
   /**
    * `existedBefore` says whether this collection was saved before, so a missing file means it
@@ -42,14 +44,8 @@ class JsonCollection<T> extends MemoryCollection<T> {
       } catch (error) {
         console.error(`Failed to read ${filePath}; starting empty:`, error);
         hooks.onLoss();
-        try {
-          renameWithRetry(
-            filePath,
-            `${filePath}.unreadable-${Date.now()}-${randomUUID().slice(0, 8)}`,
-          );
-        } catch (renameError) {
-          console.error(`Failed to keep the unreadable ${filePath}:`, renameError);
-        }
+        this.unreadable = filePath;
+        this.quarantine();
       }
     } else if (existedBefore) {
       hooks.onLoss();
@@ -57,6 +53,25 @@ class JsonCollection<T> extends MemoryCollection<T> {
 
     // Schedule flush on any mutation
     this.onMutate = () => this.scheduleFlush();
+  }
+
+  /** Keep the unreadable file for recovery; until then, nothing is saved over it. */
+  private quarantine(): boolean {
+    if (!this.unreadable) return true;
+    try {
+      renameWithRetry(
+        this.unreadable,
+        `${this.unreadable}.unreadable-${Date.now()}-${randomUUID().slice(0, 8)}`,
+      );
+    } catch (renameError) {
+      // Gone already, so nothing is left to protect.
+      if ((renameError as NodeJS.ErrnoException).code !== "ENOENT") {
+        console.error(`Failed to keep the unreadable ${this.unreadable}:`, renameError);
+        return false;
+      }
+    }
+    this.unreadable = undefined;
+    return true;
   }
 
   private scheduleFlush(): void {
@@ -76,6 +91,8 @@ class JsonCollection<T> extends MemoryCollection<T> {
       this.flushTimer = undefined;
     }
     try {
+      if (!this.quarantine())
+        throw new Error(`${this.filePath} isn't saved while its unreadable copy is kept.`);
       writeAtomically(this.filePath, JSON.stringify(this._getAllDocs()));
       this.dirty = false;
       this.hooks.onWritten();
@@ -166,18 +183,27 @@ export class JsonDataStore implements DataStore {
       if (file.endsWith(".json") && file !== "settings.json") this.markSaved(file.slice(0, -5));
   }
 
+  /** Whether the manifest lacks a collection that was saved, so it must be written again. */
+  private manifestPending = false;
+
   private markSaved(name: string) {
-    if (this.saved.has(name)) return;
+    if (this.saved.has(name) && !this.manifestPending) return;
     this.saved.add(name);
     try {
-      writeAtomically(
-        path.join(this.dataDir, COLLECTIONS_MANIFEST),
-        `${[...this.saved].join("\n")}\n`,
-      );
+      this.writeManifest();
     } catch (error) {
-      this.saved.delete(name);
       console.error("Failed to record a saved collection:", error);
     }
+  }
+
+  /** Throws when it can't be written; it is written again with the next save or flush. */
+  private writeManifest() {
+    this.manifestPending = true;
+    writeAtomically(
+      path.join(this.dataDir, COLLECTIONS_MANIFEST),
+      `${[...this.saved].join("\n")}\n`,
+    );
+    this.manifestPending = false;
   }
 
   async initialize(): Promise<void> {
@@ -255,6 +281,7 @@ export class JsonDataStore implements DataStore {
 
   async flush(): Promise<void> {
     for (const col of this.collections.values()) col.flush({ rethrow: true });
+    if (this.manifestPending) this.writeManifest();
   }
 
   collection<T>(name: string): Collection<T> {
