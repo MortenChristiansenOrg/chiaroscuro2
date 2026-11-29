@@ -3,7 +3,8 @@
 ## Overview
 
 Sync keeps domain customizations the same on every machine the user connects: domain CSS
-and whether it is enabled, domain navigation rules, and website scripts. It uses the
+and whether it is enabled, domain navigation rules, and website scripts. It also syncs the
+workspaces the user chooses: their tabs, folders and tab customizations. It uses the
 user's own deployment of the neighbouring `app-data-service` project, a private store of
 JSON documents with revisions. Sync is optional and off until a machine is connected.
 
@@ -14,7 +15,10 @@ JSON documents with revisions. Sync is optional and off until a machine is conne
 - **Key**: A per-machine key (`ads_…`) created in the service's admin page. Keys are
   read/write or read-only and can expire or be revoked there.
 - **Item**: One synced thing, stored as one document: a domain's customization (namespace
-  `domains`, key = hostname) or a website script (namespace `scripts`, key = script id).
+  `domains`, key = hostname), a website script (namespace `scripts`, key = script id) or a
+  synced workspace (namespace `workspaces`, key = the workspace's sync id).
+- **Synced workspace**: A workspace the user marked as synced on one machine. Other machines
+  sync it only once the user adds it there.
 - **Base**: The version of an item this machine last agreed with the service, with its revision.
 
 ## Requirements
@@ -70,6 +74,10 @@ JSON documents with revisions. Sync is optional and off until a machine is conne
   was removed here: sync remembers the last version before a removal. A version that does
   is reported instead of applied.
 - Domains that aren't plain hostnames don't sync.
+- Workspaces sync only when the user chooses (see Synced workspaces below). A workspace
+  another machine syncs isn't applied here, but listed as available to add. A workspace that
+  stops syncing here, or is deleted here, keeps its history out of the next run: its absence
+  is never read as a removal, and the service and other machines keep it.
 - An item removed here is only removed on the service if it's still absent when the
   removal is sent; one recreated meanwhile syncs on the next run.
 - Connecting with another key keeps the current connection, and its saved key, until the
@@ -101,6 +109,40 @@ JSON documents with revisions. Sync is optional and off until a machine is conne
 - A document saved by a newer browser version (`schemaVersion` above this browser's) or
   that fails validation is reported, never misread or overwritten.
 
+## Synced workspaces
+
+- With sync connected, the workspace context menu offers **Sync workspace** on a workspace
+  that doesn't sync, and **Add synced workspace**, a submenu of the synced workspaces that
+  aren't on this machine (disabled when there are none). **Stop syncing workspace** is
+  offered on a synced workspace even while sync is disconnected.
+- Syncing a workspace gives it a new random sync id and uploads it with the next sync.
+  Stopping only disconnects it: its tabs and folders stay as they are here, the service and
+  other machines keep their copy, and syncing it again later starts a new synced workspace.
+  The list of workspaces to add is refreshed by every sync.
+- Adding a synced workspace creates it with the other machine's name, icon, color, folders and
+  tabs, and switches to it. Its tabs load when first shown. Adding one again after stopping it
+  creates another copy.
+- What syncs: the workspace's name, icon and color; its folders (name, parent folder, order);
+  its bookmarked tabs (saved address, title, icon, folder, order) and each tab's customization
+  (custom title, whether its address follows browsing). Temporary tabs, pinned tabs, pages
+  built into the browser, addresses other than `http`, `https` and `file`, privacy mode and
+  whether a folder is collapsed stay on each machine.
+- A bookmarked tab's saved address is its fixed address, or its current address when its
+  address follows browsing. A page's title and icon keep their synced version while its
+  saved address stays the same, so browsing doesn't sync them over and over; a title that
+  was only the address, or a missing icon, is replaced once the page provides one.
+- Another machine's changes merge per property, as for other items: different tabs or folders
+  added or changed on two machines combine. Changing the same property of the same tab or
+  folder on both, or reordering the same level on both, is a conflict for the whole workspace.
+- Applying another machine's version leaves pages loaded here alone: a changed address is used
+  when the tab next loads, except that a loaded tab whose address follows browsing goes to the
+  new address. A tab removed on another machine closes here if it hasn't loaded; a loaded page
+  stays as a temporary tab, so nothing in it is lost.
+- A synced workspace removed from the service stops syncing here and keeps its content.
+- Each machine keeps its own ids for tabs and folders it created from another machine's
+  version, and remembers the other machine's key for them (`syncId`). A tab moved to another
+  workspace forgets it.
+
 ## Documents
 
 Documents carry `schemaVersion: 1`.
@@ -110,6 +152,11 @@ Documents carry `schemaVersion: 1`.
   the same shape as the service's `client/chiaroscuro.ts` adapter. A domain without a
   stylesheet, enabled CSS or navigation rules has no document (or a tombstone).
 - `scripts/<id>`: `{ schemaVersion, ...DomainScript }` with every field present.
+- `workspaces/<sync id>`: `{ schemaVersion, name, icon, color, folders: { [key]: { name,
+  parent: key | null, order } }, tabs: { [key]: { url, title, favicon, folder: key | null,
+  order, customTitle: string | null, fixedAddressDisabled } } }`. Keys are ids (letters,
+  digits, `_` and `-`). Every folder's parent and every tab's folder exist, and folders don't
+  nest in themselves. Icons over 16 KB aren't synced.
 
 The AI "Restore previous CSS" snapshot stays local.
 
@@ -146,6 +193,22 @@ and the debug server's command history redacts it.
    replaces the other everywhere. If either changed since it was shown, the choice is
    refused and the list shows the item as it is now.
 
+### Sync a workspace
+
+1. Right-click the workspace in the workspace switcher and select Sync workspace.
+2. Its tabs and folders upload with the next sync, about two seconds later.
+
+### Add a synced workspace on another machine
+
+1. Right-click the workspace switcher and open Add synced workspace.
+2. Select the workspace. It is created with its folders and tabs and becomes the active
+   workspace.
+
+### Stop syncing a workspace
+
+1. Right-click the synced workspace and select Stop syncing workspace.
+2. Nothing changes in the workspace; changes here and elsewhere no longer reach each other.
+
 ### Disconnect
 
 1. Select Disconnect, then Stop syncing in the confirmation (or Cancel).
@@ -171,6 +234,11 @@ and the debug server's command history redacts it.
 - Domain customization and domain scripts provide the items, apply other machines'
   versions, and announce local changes (`domain-css:changed`, `domain-navigation:changed`,
   `domain-scripts:changed`), which trigger a sync shortly after.
+- Workspaces, tabs, folders and tab customization provide synced workspaces and apply other
+  machines' versions. Their changes (`workspaces:list-changed`, `tabs:list-changed`,
+  `tabs:updated`, `folders:changed`, `tab-customization:changed`) trigger a sync shortly after
+  if a synced workspace changed. The workspace switcher's context menu starts and stops syncing
+  workspaces and adds synced workspaces.
 - The settings store reports settings that were missing or unreadable at startup.
 - Settings shows the Sync section and finds it when searching for sync.
 
@@ -186,6 +254,9 @@ Contracts are in `src/features/sync/sync.contracts.ts`.
   `{ url: string, apiKey: string }`.
 - `sync:disconnect` — Stop syncing and delete the key and history. Payload: `{}`.
 - `sync:now` — Sync now, retrying refused items. Payload: `{}`.
+- `sync:add-workspace` — Add a synced workspace from another machine and switch to it.
+  Payload: `{ id: string }` (an id from `SyncState.workspaces`). Refused when it's already on
+  this machine or no longer on the service.
 - `sync:resolve` — Settle a conflict. Payload:
   `{ id: string, keep: "this-machine" | "other-machine", version: string }`.
 
@@ -195,9 +266,12 @@ Contracts are in `src/features/sync/sync.contracts.ts`.
   serviceUrl?: string, syncing: boolean, readOnly: boolean, lastSyncedAt?: number,
   lastFailedAt?: number, error?: string, issues: { id: string, label: string, kind:
   "conflict" | "too-large" | "not-uploaded" | "not-applied", message: string, version?:
-  string }[] }`.
+  string }[], workspaces: { id: string, name: string, icon: string, color: string }[] }`.
+  `workspaces` lists synced workspaces not on this machine, as of the last sync.
 
 ## Components
 
 - [SyncSettingsSection](../../src/features/sync/SyncSettingsSection.tsx)
 - [SyncIssueList](../../src/features/sync/SyncIssueList.tsx)
+- [WorkspaceSwitcher](../../src/features/workspaces/workspaces.renderer.tsx) (sync actions in
+  its context menu)

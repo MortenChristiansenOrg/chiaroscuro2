@@ -7,6 +7,7 @@ import type {
   WorkspacesCreatePayloadSchema,
   WorkspacesDeletePayloadSchema,
   WorkspacesMoveTabPayloadSchema,
+  WorkspacesSetSyncedPayloadSchema,
   WorkspacesSwitchPayloadSchema,
   WorkspacesUpdatePayloadSchema,
 } from "./workspaces.contracts";
@@ -18,6 +19,7 @@ export const WORKSPACES_UPDATE = "workspaces:update" as const;
 export const WORKSPACES_DELETE = "workspaces:delete" as const;
 export const WORKSPACES_MOVE_TAB = "workspaces:move-tab" as const;
 export const WORKSPACES_RESTORE_TAB = "workspaces:restore-tab" as const;
+export const WORKSPACES_SET_SYNCED = "workspaces:set-synced" as const;
 
 // ── Event names ──────────────────────────────────────────────────
 export const WORKSPACES_SWITCHED = "workspaces:switched" as const;
@@ -37,6 +39,7 @@ export interface PersistedWorkspace {
   icon: string;
   privacyMode?: boolean;
   order: number;
+  syncId?: string;
 }
 
 // ── Payload types ────────────────────────────────────────────────
@@ -49,6 +52,8 @@ export type WorkspacesUpdatePayload = z.infer<typeof WorkspacesUpdatePayloadSche
 export type WorkspacesDeletePayload = z.infer<typeof WorkspacesDeletePayloadSchema>;
 
 export type WorkspacesMoveTabPayload = z.infer<typeof WorkspacesMoveTabPayloadSchema>;
+
+export type WorkspacesSetSyncedPayload = z.infer<typeof WorkspacesSetSyncedPayloadSchema>;
 
 export interface WorkspacesSwitchedEvent {
   workspaceId: WorkspaceId;

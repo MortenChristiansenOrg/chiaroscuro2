@@ -9,6 +9,13 @@ export const SyncIssueSchema = z.strictObject({
   /** Identifies a conflict as shown, so a choice only applies to the versions the user saw. */
   version: z.string().optional(),
 });
+/** A workspace another machine syncs that this machine can add. */
+export const SyncedWorkspaceSchema = z.strictObject({
+  id: z.string(),
+  name: z.string(),
+  icon: z.string(),
+  color: z.string(),
+});
 export const SyncStateSchema = z.strictObject({
   connected: z.boolean(),
   serviceUrl: z.string().optional(),
@@ -18,6 +25,8 @@ export const SyncStateSchema = z.strictObject({
   lastFailedAt: z.number().optional(),
   error: z.string().optional(),
   issues: z.array(SyncIssueSchema),
+  /** Synced workspaces that aren't on this machine, as of the last sync. */
+  workspaces: z.array(SyncedWorkspaceSchema),
 });
 const empty = z.strictObject({});
 export const commandContracts = {
@@ -52,6 +61,12 @@ export const commandContracts = {
     description: "Sync now instead of waiting for the next automatic sync.",
     examples: [{}],
     sideEffects: ["Uploads and downloads changed customizations"],
+  }),
+  "sync:add-workspace": defineCommand(z.strictObject({ id: z.string() }), z.undefined(), {
+    description:
+      "Add a workspace another machine syncs to this machine, with its tabs and folders, and switch to it.",
+    examples: [{ id: "0b6f3c1e-8d4a-4f6e-9a51-2c7d9e0f1a2b" }],
+    sideEffects: ["Creates the workspace, its folders and tabs", "Switches to the workspace"],
   }),
   "sync:resolve": defineCommand(
     z.strictObject({

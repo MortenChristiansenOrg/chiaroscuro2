@@ -36,7 +36,8 @@ class JsonCollection<T> extends MemoryCollection<T> {
     }, FLUSH_DELAY_MS);
   }
 
-  flush(): void {
+  /** Write pending changes now. A failed write is retried later; `rethrow` also reports it. */
+  flush(options?: { rethrow?: boolean }): void {
     if (!this.dirty) return;
     if (this.flushTimer !== undefined) {
       clearTimeout(this.flushTimer);
@@ -48,6 +49,7 @@ class JsonCollection<T> extends MemoryCollection<T> {
     } catch (err) {
       this.scheduleFlush();
       console.error(`Failed to flush ${this.filePath}:`, err);
+      if (options?.rethrow) throw err;
     }
   }
 }
@@ -163,6 +165,10 @@ export class JsonDataStore implements DataStore {
         console.error("Failed to flush settings on destroy:", err);
       }
     }
+  }
+
+  async flush(): Promise<void> {
+    for (const col of this.collections.values()) col.flush({ rethrow: true });
   }
 
   collection<T>(name: string): Collection<T> {

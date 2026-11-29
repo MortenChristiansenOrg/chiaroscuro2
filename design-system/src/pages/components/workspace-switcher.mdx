@@ -65,7 +65,7 @@ Each workspace displays its icon (Font Awesome or text) without a background cir
 
 ## Full Workspace Switcher Bar
 
-<LivePreview label="Workspace Switcher bar">
+<LivePreview label="Workspace Switcher bar (right-click for its context menu in the app)">
   <div style={{ maxWidth: 280 }}>
     <WorkspaceSwitcher
       workspaces={DEMO_WORKSPACES}
@@ -107,7 +107,10 @@ Each workspace displays its icon (Font Awesome or text) without a background cir
 - **Click:** switches to the clicked workspace immediately.
 - **Tooltip:** each bubble shows workspace name on hover. Delay: 400ms.
 - **Double-click:** opens workspace editor for the clicked workspace.
-- **Right-click:** context menu with edit/add actions.
+- **Right-click a workspace:** context menu with Edit workspace, Sync workspace (or Stop syncing workspace for a synced one), Add workspace and Add synced workspace.
+- **Right-click the empty area:** Add workspace and Add synced workspace.
+- **Sync entries:** Sync workspace and Add synced workspace appear only while sync is connected; Add synced workspace is a submenu of workspaces other machines sync, disabled when none are left to add. Stop syncing workspace is always offered for a synced workspace.
+- **Synced workspace:** its tooltip reads "Name · Synced"; the bubble itself looks the same.
 - **No drag:** bubbles are not draggable (reorder via edit mode only).
 
 ---

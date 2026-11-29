@@ -116,6 +116,8 @@ const _state = featureState<{
   tabs: Map<TabId, Tab>;
   attachTabListeners: (tabId: TabId) => void;
   persistTab: (tab: Tab) => void;
+  deps: Deps;
+  scheduleListChanged: () => void;
 }>("tabs");
 
 // Module-level content bounds for cross-feature access
@@ -131,7 +133,21 @@ const fixedUrls = new Map<TabId, string>();
 // Tabs restored at startup that haven't loaded their URL yet (lazy loading), and tabs whose
 // pages were closed by a quit that did not happen.
 const unloadedTabs = new Set<TabId>();
+
+// A tab created from another machine's synced workspace keeps that machine's key for it, so
+// both machines name it alike. Other tabs use their own id.
+const syncIds = new Map<TabId, string>();
 let stopQuitCancelled: (() => void) | undefined;
+
+/**
+ * The address saved for a tab: a bookmarked tab's fixed address, unless the user let it follow
+ * browsing, else its current address.
+ */
+function savedAddress(tab: Tab): string {
+  const fixedUrl = fixedUrls.get(tab.id);
+  if (!tab.bookmarked || !fixedUrl || !_state.initialized) return tab.url;
+  return _state.get().deps.getCustomization(tab.id)?.fixedAddressDisabled ? tab.url : fixedUrl;
+}
 
 /** Spread a tab with its fixedUrl for event emission. */
 function tabSnapshot(tab: Tab): Tab {
@@ -142,6 +158,7 @@ function tabSnapshot(tab: Tab): Tab {
 export default defineFeature<Deps>({
   register(deps) {
     fixedUrls.clear();
+    syncIds.clear();
     const {
       commands,
       events,
@@ -152,7 +169,6 @@ export default defineFeature<Deps>({
       setActiveTabId,
       getActiveWorkspaceId,
       isPinned,
-      getCustomization,
       getFoldersForLevel,
       setFolderOrder,
       isPrivacyWorkspace,
@@ -175,10 +191,9 @@ export default defineFeature<Deps>({
       }
       const { loading, builtIn, fixedUrl: _fixedUrl, ...persisted } = tab;
       // Bookmarked tabs with fixed address: persist the original URL
-      const fixedUrl = fixedUrls.get(tab.id);
-      if (tab.bookmarked && fixedUrl && !getCustomization(tab.id)?.fixedAddressDisabled) {
-        (persisted as PersistedTab).url = fixedUrl;
-      }
+      (persisted as PersistedTab).url = savedAddress(tab);
+      const syncId = syncIds.get(tab.id);
+      if (syncId) (persisted as PersistedTab).syncId = syncId;
       tabsCollection.upsert(persisted as PersistedTab).catch(logError("tabs", "persist tab"));
     }
 
@@ -315,7 +330,7 @@ export default defineFeature<Deps>({
     }
 
     // Expose for getTabsForWorkspace, start(), and cross-feature accessors
-    _state.init({ tabs, attachTabListeners, persistTab });
+    _state.init({ tabs, attachTabListeners, persistTab, deps, scheduleListChanged });
 
     // ── Command handlers ───────────────────────────────────────────
 
@@ -430,6 +445,7 @@ export default defineFeature<Deps>({
       tabs.delete(tabId);
       fixedUrls.delete(tabId);
       unloadedTabs.delete(tabId);
+      syncIds.delete(tabId);
 
       let activatedTabId: TabId | null = null;
       // A tab shown to ask about it stays active if there was no page to go back to.
@@ -661,6 +677,7 @@ export default defineFeature<Deps>({
     commands.handle(TABS_SET_WORKSPACE, (payload) => {
       const tab = tabs.get(payload.tabId);
       if (!tab) return;
+      if (tab.workspaceId !== payload.workspaceId) syncIds.delete(tab.id);
       tab.workspaceId = payload.workspaceId;
       events.emit(TABS_UPDATED, { tab: tabSnapshot(tab) });
       scheduleListChanged();
@@ -747,6 +764,7 @@ export default defineFeature<Deps>({
     _state.reset();
     fixedUrls.clear();
     unloadedTabs.clear();
+    syncIds.clear();
     stopQuitCancelled?.();
     stopQuitCancelled = undefined;
   },
@@ -821,6 +839,7 @@ export async function start(deps: Deps): Promise<void> {
         platform.hideTab(tabId);
       }
       if (pt.bookmarked) fixedUrls.set(tabId, pt.url);
+      if (pt.syncId) syncIds.set(tabId, pt.syncId);
 
       // Track first tab in active workspace for activation
       if (tab.workspaceId === activeWsId && !firstTabInActiveWs) {
@@ -875,4 +894,122 @@ export function setTabOrder(tabId: TabId, order: number): void {
 
 export function getContentBounds(): Bounds {
   return { ..._contentBounds };
+}
+
+// ── Workspace sync ───────────────────────────────────────────────
+
+/** The tab's key in a synced workspace. */
+export function getTabSyncKey(tabId: TabId): string {
+  return syncIds.get(tabId) ?? tabId;
+}
+
+/** The address a tab is saved with, as restored after a restart. */
+export function getSavedTabAddress(tabId: TabId): string | undefined {
+  const tab = _state.initialized ? _state.get().tabs.get(tabId) : undefined;
+  return tab && savedAddress(tab);
+}
+
+export interface SyncedTab {
+  url: string;
+  title: string;
+  favicon: string;
+  folderId: FolderId | null;
+  order: number;
+}
+
+/**
+ * Make a tab of a workspace match another machine's version: create it as a bookmarked tab
+ * that loads when first shown, or update an existing tab. A page already loaded here is left
+ * as it is, except that a tab whose address follows browsing goes to the new address.
+ * Returns the tab's id.
+ */
+export async function applySyncedTab(
+  workspaceId: WorkspaceId,
+  key: string,
+  tabId: TabId | undefined,
+  synced: SyncedTab,
+): Promise<TabId> {
+  const { tabs, attachTabListeners, persistTab, deps, scheduleListChanged } = _state.get();
+  const existing = tabId ? tabs.get(tabId) : undefined;
+  if (!existing) {
+    const windowId = deps.getActiveWindowId();
+    if (!windowId) throw new Error("No browser window is open.");
+    const id = await deps.platform.createTab(windowId, synced.url, undefined, { lazy: true });
+    const now = Date.now();
+    const tab: Tab = {
+      id,
+      workspaceId,
+      url: synced.url,
+      title: synced.title,
+      favicon: synced.favicon,
+      loading: false,
+      bookmarked: true,
+      // Never the most recently used tab, so it doesn't open when another tab closes.
+      lastAccessedAt: 0,
+      createdAt: now,
+      order: synced.order,
+      folderId: synced.folderId,
+    };
+    tabs.set(id, tab);
+    attachTabListeners(id);
+    unloadedTabs.add(id);
+    deps.platform.hideTab(id);
+    fixedUrls.set(id, synced.url);
+    if (key !== id) syncIds.set(id, key);
+    persistTab(tab);
+    deps.events.emit(TABS_CREATED, { tab: tabSnapshot(tab) });
+    scheduleListChanged();
+    return id;
+  }
+  const tab = existing;
+  if (!tab.bookmarked) tab.bookmarked = true;
+  tab.folderId = synced.folderId;
+  tab.order = synced.order;
+  const unloaded = unloadedTabs.has(tab.id);
+  if (unloaded) {
+    tab.title = synced.title;
+    tab.favicon = synced.favicon;
+  }
+  const followsBrowsing = deps.getCustomization(tab.id)?.fixedAddressDisabled ?? false;
+  if (followsBrowsing) {
+    fixedUrls.set(tab.id, fixedUrls.get(tab.id) ?? synced.url);
+    if (tab.url !== synced.url) {
+      tab.url = synced.url;
+      if (!unloaded) {
+        tab.loading = true;
+        await deps.platform.navigateTab(tab.id, synced.url);
+      }
+    }
+  } else {
+    fixedUrls.set(tab.id, synced.url);
+    if (unloaded) tab.url = synced.url;
+  }
+  persistTab(tab);
+  deps.events.emit(TABS_UPDATED, { tab: tabSnapshot(tab) });
+  scheduleListChanged();
+  return tab.id;
+}
+
+/**
+ * Take a tab out of its synced workspace's saved tabs, as another machine did: a tab that
+ * hasn't loaded closes, and an open page stays as a temporary tab so nothing in it is lost.
+ */
+export async function removeSyncedTab(tabId: TabId): Promise<void> {
+  const { tabs, persistTab, deps, scheduleListChanged } = _state.get();
+  const tab = tabs.get(tabId);
+  if (!tab) return;
+  if (unloadedTabs.has(tabId)) {
+    await deps.commands.send(TABS_CLOSE, { tabId });
+    return;
+  }
+  tab.bookmarked = false;
+  tab.folderId = null;
+  fixedUrls.delete(tabId);
+  tab.order =
+    [...tabs.values()]
+      .filter((t) => t.workspaceId === tab.workspaceId && !t.bookmarked && t.id !== tabId)
+      .reduce((max, t) => Math.max(max, t.order), -1) + 1;
+  persistTab(tab);
+  deps.events.emit(TABS_UPDATED, { tab: tabSnapshot(tab) });
+  scheduleListChanged();
 }

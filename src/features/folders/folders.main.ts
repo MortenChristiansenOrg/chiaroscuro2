@@ -42,7 +42,11 @@ interface Deps {
 const _state = featureState<{
   folders: PersistedMap<FolderId, Folder, PersistedFolder>;
   setFolderOrder: (folderId: FolderId, order: number) => void;
+  emitChanged: () => void;
 }>("folders");
+
+// A folder created from another machine's synced workspace keeps that machine's key for it.
+const syncIds = new Map<FolderId, string>();
 
 export default defineFeature<Deps>({
   register(deps) {
@@ -58,28 +62,36 @@ export default defineFeature<Deps>({
       setTabOrder,
     } = deps;
 
+    syncIds.clear();
     const folders = new PersistedMap<FolderId, Folder, PersistedFolder>(
       dataStore.collection("folders"),
       {
-        serialize: (_key, folder) => ({
-          id: folder.id,
-          workspaceId: folder.workspaceId,
-          name: folder.name,
-          parentFolderId: folder.parentFolderId,
-          collapsed: folder.collapsed,
-          order: folder.order,
-        }),
-        deserialize: (pf) => [
-          pf.id as FolderId,
-          {
-            id: pf.id as FolderId,
-            workspaceId: pf.workspaceId as WorkspaceId,
-            name: pf.name,
-            parentFolderId: pf.parentFolderId as FolderId | null,
-            collapsed: pf.collapsed,
-            order: pf.order,
-          },
-        ],
+        serialize: (_key, folder) => {
+          const syncId = syncIds.get(folder.id);
+          return {
+            id: folder.id,
+            workspaceId: folder.workspaceId,
+            name: folder.name,
+            parentFolderId: folder.parentFolderId,
+            collapsed: folder.collapsed,
+            order: folder.order,
+            ...(syncId && { syncId }),
+          };
+        },
+        deserialize: (pf) => {
+          if (pf.syncId) syncIds.set(pf.id as FolderId, pf.syncId);
+          return [
+            pf.id as FolderId,
+            {
+              id: pf.id as FolderId,
+              workspaceId: pf.workspaceId as WorkspaceId,
+              name: pf.name,
+              parentFolderId: pf.parentFolderId as FolderId | null,
+              collapsed: pf.collapsed,
+              order: pf.order,
+            },
+          ];
+        },
         source: "folders",
       },
     );
@@ -105,7 +117,7 @@ export default defineFeature<Deps>({
       emitChanged();
     };
 
-    _state.init({ folders, setFolderOrder: setFolderOrderFn });
+    _state.init({ folders, setFolderOrder: setFolderOrderFn, emitChanged });
 
     // ── Command handlers ───────────────────────────────────────────
 
@@ -201,6 +213,7 @@ export default defineFeature<Deps>({
       }
 
       folders.delete(folder.id);
+      syncIds.delete(folder.id);
 
       if (tabsInFolder.length > 0) {
         events.emit(TABS_LIST_CHANGED, { tabs: getTabsForWorkspace(folder.workspaceId) });
@@ -344,6 +357,7 @@ export default defineFeature<Deps>({
 
   teardown() {
     _state.reset();
+    syncIds.clear();
   },
 });
 
@@ -378,4 +392,51 @@ export function getFoldersForLevel(
 export function setFolderOrder(folderId: FolderId, order: number): void {
   if (!_state.initialized) return;
   _state.get().setFolderOrder(folderId, order);
+}
+
+// ── Workspace sync ───────────────────────────────────────────────
+
+/** The folder's key in a synced workspace. */
+export function getFolderSyncKey(folderId: FolderId): string {
+  return syncIds.get(folderId) ?? folderId;
+}
+
+/**
+ * Create or update a folder of a synced workspace as another machine has it. Whether it is
+ * collapsed stays a choice of each machine. Call `emitFoldersChanged` when done.
+ */
+export function applySyncedFolder(
+  workspaceId: WorkspaceId,
+  key: string,
+  folderId: FolderId,
+  synced: { name: string; parentFolderId: FolderId | null; order: number },
+): void {
+  const { folders } = _state.get();
+  const existing = folders.get(folderId);
+  if (!existing && key !== folderId) syncIds.set(folderId, key);
+  const folder: Folder = {
+    id: folderId,
+    workspaceId,
+    name: synced.name,
+    parentFolderId: synced.parentFolderId,
+    collapsed: existing?.collapsed ?? false,
+    order: synced.order,
+  };
+  if (
+    existing &&
+    existing.name === folder.name &&
+    existing.parentFolderId === folder.parentFolderId &&
+    existing.order === folder.order
+  )
+    return;
+  folders.set(folderId, folder);
+}
+
+/** Remove a folder another machine removed. Its tabs are moved by the caller. */
+export function removeSyncedFolder(folderId: FolderId): void {
+  if (_state.get().folders.delete(folderId)) syncIds.delete(folderId);
+}
+
+export function emitFoldersChanged(): void {
+  if (_state.initialized) _state.get().emitChanged();
 }

@@ -120,6 +120,10 @@ export function createFakeAppDataService(options: FakeAppDataOptions = {}) {
       const doc = space(namespace).get(key);
       return doc && (doc.deleted ? null : JSON.parse(doc.json));
     },
+    /** Keys of the namespace's live documents. */
+    keys(namespace: string): string[] {
+      return [...space(namespace).values()].filter((doc) => !doc.deleted).map((doc) => doc.key);
+    },
     revision(namespace: string, key: string): number {
       return space(namespace).get(key)?.revision ?? 0;
     },

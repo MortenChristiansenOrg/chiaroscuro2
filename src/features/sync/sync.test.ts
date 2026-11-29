@@ -532,4 +532,42 @@ describe("describeSyncError", () => {
       "The sync service refused the request: Bad key.",
     );
   });
+
+  it("lists synced workspaces that aren't here and adds one on request", async () => {
+    const service = createFakeAppDataService();
+    const workspaces = new Map<string, JsonValue>();
+    const workspaceSource: SyncSource = {
+      namespace: "workspaces",
+      describe: (key) => `Workspace ${key}`,
+      read: () => new Map(workspaces),
+      tracks: (key) => workspaces.has(key),
+      parse: (_key, value) => value,
+      async apply(key, value, expected) {
+        if (!jsonEqual(workspaces.get(key) ?? null, expected)) throw new LocalChangedError();
+        if (value === null) workspaces.delete(key);
+        else workspaces.set(key, value);
+      },
+    };
+    const { commands, states } = setup(service, undefined, {
+      sources: [workspaceSource],
+    });
+    service.write("workspaces", "w2", { name: "Play", icon: "P", color: "blue" });
+    service.write("workspaces", "w1", { name: "Home", icon: "H", color: "red" });
+    await commands.send("sync:connect", { url: URL, apiKey: FAKE_APP_DATA_KEY });
+    await commands.send("sync:now", {});
+    expect(latest(states)?.workspaces).toEqual([
+      { id: "w1", name: "Home", icon: "H", color: "red" },
+      { id: "w2", name: "Play", icon: "P", color: "blue" },
+    ]);
+    expect(workspaces.size).toBe(0);
+
+    await commands.send("sync:add-workspace", { id: "w1" });
+    expect(workspaces.get("w1")).toEqual({ name: "Home", icon: "H", color: "red" });
+    expect(latest(states)?.workspaces).toEqual([
+      { id: "w2", name: "Play", icon: "P", color: "blue" },
+    ]);
+    await expect(commands.send("sync:add-workspace", { id: "w1" })).rejects.toThrow(
+      "already on this machine",
+    );
+  });
 });

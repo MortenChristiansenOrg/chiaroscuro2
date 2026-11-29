@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState } from "react";
-import { useContextMenu } from "../../renderer/src/components/ContextMenu";
+import { type ContextMenuItem, useContextMenu } from "../../renderer/src/components/ContextMenu";
 import { Icon } from "../../renderer/src/components/Icon";
 import { FA_SOLID_SEARCH } from "../../shared/fa-icon-search.generated";
 import type { FaSolidIcon } from "../../shared/fa-icons.generated";
 import type { WorkspaceId } from "../../shared/types";
+import type { SyncCommands, SyncedWorkspace } from "../sync/sync.shared";
+import { useSyncStore } from "../sync/sync.store";
 import {
   WORKSPACES_CREATE,
   WORKSPACES_DELETE,
+  WORKSPACES_SET_SYNCED,
   WORKSPACES_SWITCH,
   WORKSPACES_UPDATE,
   type Workspace,
@@ -21,13 +24,15 @@ type WorkspacesUsedCommands = Pick<
   | typeof WORKSPACES_CREATE
   | typeof WORKSPACES_UPDATE
   | typeof WORKSPACES_DELETE
->;
+  | typeof WORKSPACES_SET_SYNCED
+> &
+  Pick<SyncCommands, "sync:add-workspace">;
 
 function sendCommand<K extends keyof WorkspacesUsedCommands>(
   name: K,
   payload: WorkspacesUsedCommands[K]["payload"],
 ) {
-  window.chiaroscuro.sendCommand(name, payload);
+  window.chiaroscuro.sendCommand(name, payload).catch(console.error);
 }
 
 // ── FA icon helpers ─────────────────────────────────────────────
@@ -48,7 +53,7 @@ export function WorkspaceBubble({
   onEdit,
   onContextMenu,
 }: {
-  workspace: { id: WorkspaceId; name: string; color: string; icon: string };
+  workspace: { id: WorkspaceId; name: string; color: string; icon: string; syncId?: string };
   isActive: boolean;
   onEdit?: () => void;
   onContextMenu?: (e: React.MouseEvent) => void;
@@ -69,6 +74,7 @@ export function WorkspaceBubble({
       aria-label={workspace.name}
       aria-current={isActive ? "true" : undefined}
       data-workspace-id={workspace.id}
+      data-synced={workspace.syncId ? "true" : undefined}
       tabIndex={-1}
       style={{
         width: 32,
@@ -88,7 +94,7 @@ export function WorkspaceBubble({
       onContextMenu={onContextMenu}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
-      data-tip={workspace.name}
+      data-tip={workspace.syncId ? `${workspace.name} · Synced` : workspace.name}
     >
       {hasFaIcon ? <Icon name={faIconName(workspace.icon)} /> : workspace.icon}
     </button>
@@ -477,6 +483,51 @@ export interface WorkspaceSwitcherProps {
   onEditorModeChange: (mode: "none" | "new" | WorkspaceId) => void;
 }
 
+/**
+ * "Add synced workspace" lists the workspaces other machines sync that aren't on this one,
+ * while sync is connected.
+ */
+export function addSyncedWorkspaceItem(
+  connected: boolean,
+  available: SyncedWorkspace[],
+): ContextMenuItem[] {
+  if (!connected) return [];
+  return [
+    {
+      label: "Add synced workspace",
+      icon: "cloud-arrow-down",
+      disabled: available.length === 0,
+      submenu: available.map((ws) => ({
+        label: ws.name,
+        onSelect: () => sendCommand("sync:add-workspace", { id: ws.id }),
+      })),
+    },
+  ];
+}
+
+/**
+ * Starting to sync a workspace needs sync connected; stopping is always offered for a synced
+ * workspace, and keeps its content here.
+ */
+export function workspaceSyncItem(ws: Workspace, connected: boolean): ContextMenuItem[] {
+  if (ws.syncId)
+    return [
+      {
+        label: "Stop syncing workspace",
+        icon: "cloud",
+        onSelect: () => sendCommand(WORKSPACES_SET_SYNCED, { workspaceId: ws.id, synced: false }),
+      },
+    ];
+  if (!connected) return [];
+  return [
+    {
+      label: "Sync workspace",
+      icon: "cloud-arrow-up",
+      onSelect: () => sendCommand(WORKSPACES_SET_SYNCED, { workspaceId: ws.id, synced: true }),
+    },
+  ];
+}
+
 export function WorkspaceSwitcher({
   workspaces,
   activeWorkspaceId,
@@ -484,6 +535,8 @@ export function WorkspaceSwitcher({
   onEditorModeChange,
 }: WorkspaceSwitcherProps) {
   const { open: openContextMenu } = useContextMenu();
+  const syncConnected = useSyncStore((s) => s.state.connected);
+  const syncedWorkspaces = useSyncStore((s) => s.state.workspaces);
 
   const handleBubbleContextMenu = (ws: Workspace, e: React.MouseEvent) => {
     openContextMenu(
@@ -493,11 +546,13 @@ export function WorkspaceSwitcher({
           icon: "pencil",
           onSelect: () => onEditorModeChange(ws.id),
         },
+        ...workspaceSyncItem(ws, syncConnected),
         {
           label: "Add workspace",
           icon: "plus",
           onSelect: () => onEditorModeChange("new"),
         },
+        ...addSyncedWorkspaceItem(syncConnected, syncedWorkspaces),
       ],
       e,
     );
@@ -513,6 +568,7 @@ export function WorkspaceSwitcher({
           icon: "plus",
           onSelect: () => onEditorModeChange("new"),
         },
+        ...addSyncedWorkspaceItem(syncConnected, syncedWorkspaces),
       ],
       e,
     );

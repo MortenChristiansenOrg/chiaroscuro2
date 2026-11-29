@@ -25,6 +25,7 @@ import {
   WORKSPACES_LIST_CHANGED,
   WORKSPACES_MOVE_TAB,
   WORKSPACES_RESTORE_TAB,
+  WORKSPACES_SET_SYNCED,
   WORKSPACES_SWITCH,
   WORKSPACES_SWITCHED,
   WORKSPACES_UPDATE,
@@ -53,6 +54,10 @@ interface Deps {
 const _state = featureState<{
   workspaces: Map<WorkspaceId, Workspace>;
   originalUrls: Map<TabId, string>;
+  save: (ws: Workspace) => void;
+  emitUpdated: (ws: Workspace) => void;
+  emitCreated: (ws: Workspace) => void;
+  switchTo: (id: WorkspaceId) => Promise<void>;
 }>("workspaces");
 
 export function getWorkspace(id: WorkspaceId): Workspace | undefined {
@@ -87,7 +92,6 @@ export default defineFeature<Deps>({
     const wsCollection: Collection<PersistedWorkspace> = dataStore.collection("workspaces");
     const workspaces = new Map<WorkspaceId, Workspace>();
     const originalUrls = new Map<TabId, string>();
-    _state.init({ workspaces, originalUrls });
 
     function emitListChanged(): void {
       events.emit(WORKSPACES_LIST_CHANGED, { workspaces: [...workspaces.values()] });
@@ -100,12 +104,32 @@ export default defineFeature<Deps>({
         color: ws.color,
         icon: ws.icon,
         ...(ws.privacyMode && { privacyMode: true }),
+        ...(ws.syncId && { syncId: ws.syncId }),
         order,
       };
-      wsCollection.update(ws.id, persisted).catch(() => {
-        wsCollection.insert(persisted).catch(logError("workspaces", "persist"));
-      });
+      // Replaces the whole record, so a property that was removed, such as syncId, stays removed.
+      wsCollection.upsert(persisted).catch(logError("workspaces", "persist"));
     }
+
+    function save(ws: Workspace): void {
+      const index = [...workspaces.keys()].indexOf(ws.id);
+      persistWorkspace(ws, index >= 0 ? index : workspaces.size - 1);
+    }
+
+    _state.init({
+      workspaces,
+      originalUrls,
+      save,
+      emitUpdated(ws) {
+        events.emit(WORKSPACES_UPDATED, { workspace: ws });
+        emitListChanged();
+      },
+      emitCreated(ws) {
+        events.emit(WORKSPACES_CREATED, { workspace: ws });
+        emitListChanged();
+      },
+      switchTo: (workspaceId) => commands.send(WORKSPACES_SWITCH, { workspaceId }),
+    });
 
     // Keep workspace activeTabId up-to-date on every non-pinned tab activation,
     // so the workspace always remembers the last workspace-local tab even if the
@@ -214,6 +238,18 @@ export default defineFeature<Deps>({
       const idx = allWs.findIndex((w) => w.id === ws.id);
       persistWorkspace(ws, idx >= 0 ? idx : workspaces.size - 1);
 
+      events.emit(WORKSPACES_UPDATED, { workspace: ws });
+      emitListChanged();
+    });
+
+    commands.handle(WORKSPACES_SET_SYNCED, async ({ workspaceId, synced }) => {
+      const ws = workspaces.get(workspaceId);
+      if (!ws || !!ws.syncId === synced) return;
+      // Each start syncs as a new workspace: one that stopped syncing may still be synced
+      // elsewhere, and is no longer the same.
+      if (synced) ws.syncId = crypto.randomUUID();
+      else delete ws.syncId;
+      save(ws);
       events.emit(WORKSPACES_UPDATED, { workspace: ws });
       emitListChanged();
     });
@@ -441,6 +477,7 @@ export default defineFeature<Deps>({
           icon: pw.icon,
           privacyMode: pw.privacyMode ?? false,
           activeTabId: null,
+          ...(pw.syncId && { syncId: pw.syncId }),
         };
         workspaces.set(ws.id, ws);
       }
@@ -484,3 +521,47 @@ export default defineFeature<Deps>({
     }
   },
 });
+
+// ── Workspace sync ───────────────────────────────────────────────
+
+export type SyncedWorkspaceLook = Pick<Workspace, "name" | "icon" | "color">;
+
+/** Create a workspace another machine syncs, without tabs yet. Returns its id. */
+export function createSyncedWorkspace(syncId: string, look: SyncedWorkspaceLook): WorkspaceId {
+  const { workspaces, save, emitCreated } = _state.get();
+  const ws: Workspace = {
+    id: crypto.randomUUID() as WorkspaceId,
+    ...look,
+    privacyMode: false,
+    activeTabId: null,
+    syncId,
+  };
+  workspaces.set(ws.id, ws);
+  save(ws);
+  emitCreated(ws);
+  return ws.id;
+}
+
+/** Use another machine's name, icon and color for a synced workspace. */
+export function updateSyncedWorkspace(id: WorkspaceId, look: SyncedWorkspaceLook): void {
+  const { workspaces, save, emitUpdated } = _state.get();
+  const ws = workspaces.get(id);
+  if (!ws || (ws.name === look.name && ws.icon === look.icon && ws.color === look.color)) return;
+  Object.assign(ws, look);
+  save(ws);
+  emitUpdated(ws);
+}
+
+/** Stop syncing a workspace that was removed from the sync service; its content stays. */
+export function stopSyncingWorkspace(id: WorkspaceId): void {
+  const { workspaces, save, emitUpdated } = _state.get();
+  const ws = workspaces.get(id);
+  if (!ws?.syncId) return;
+  delete ws.syncId;
+  save(ws);
+  emitUpdated(ws);
+}
+
+export async function switchToWorkspace(id: WorkspaceId): Promise<void> {
+  await _state.get().switchTo(id);
+}

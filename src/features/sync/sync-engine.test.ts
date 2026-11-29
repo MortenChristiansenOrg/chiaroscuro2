@@ -667,3 +667,99 @@ describe("SyncEngine", () => {
     ]);
   });
 });
+
+describe("SyncEngine with items each machine chooses to sync", () => {
+  /** A machine that syncs only the items in `tracked`, as with workspaces. */
+  function choosy(service: FakeAppDataService) {
+    const m = machine(service);
+    const tracked = new Set<string>();
+    const source = (m.engine as unknown as { sources: SyncSource[] }).sources[0] as SyncSource;
+    const read = source.read;
+    source.read = (previous) => new Map([...read(previous)].filter(([key]) => tracked.has(key)));
+    source.tracks = (key) => tracked.has(key);
+    const apply = source.apply;
+    // Applying an item this machine doesn't have yet starts syncing it.
+    source.apply = async (key, value, expected) => {
+      await apply(key, value, expected);
+      if (value !== null) tracked.add(key);
+    };
+    return { ...m, tracked };
+  }
+
+  it("lists items other machines sync without applying them, until added", async () => {
+    const service = createFakeAppDataService();
+    const a = choosy(service);
+    const b = choosy(service);
+    a.items.set("one", { name: "Work" });
+    a.items.set("local", { name: "Only here" });
+    a.tracked.add("one");
+    await a.engine.run();
+    expect(service.value(NS, "one")).toEqual({ name: "Work" });
+    expect(service.value(NS, "local")).toBeUndefined();
+
+    await b.engine.run();
+    expect(b.items.size).toBe(0);
+    expect(b.engine.getAvailable(NS)).toEqual([{ key: "one", value: { name: "Work" } }]);
+
+    await b.engine.add(NS, "one");
+    expect(b.items.get("one")).toEqual({ name: "Work" });
+    expect(b.engine.getAvailable(NS)).toEqual([]);
+    expect(b.engine.hasLocalChanges()).toBe(false);
+
+    b.items.set("one", { name: "Home" });
+    await b.engine.run();
+    await a.engine.run();
+    expect(a.items.get("one")).toEqual({ name: "Home" });
+  });
+
+  it("refuses to add an item that is already here or no longer on the service", async () => {
+    const service = createFakeAppDataService();
+    const a = choosy(service);
+    a.items.set("one", { name: "Work" });
+    a.tracked.add("one");
+    await a.engine.run();
+    await expect(a.engine.add(NS, "one")).rejects.toThrow("already on this machine");
+    await expect(a.engine.add(NS, "missing")).rejects.toThrow("no longer on the sync service");
+  });
+
+  it("stops syncing an item without removing it anywhere", async () => {
+    const service = createFakeAppDataService();
+    const a = choosy(service);
+    const b = choosy(service);
+    a.items.set("one", { name: "Work" });
+    a.tracked.add("one");
+    await a.engine.run();
+    await b.engine.run();
+    await b.engine.add(NS, "one");
+
+    b.tracked.delete("one");
+    expect(b.engine.hasLocalChanges()).toBe(false);
+    await b.engine.run();
+    expect(service.value(NS, "one")).toEqual({ name: "Work" });
+    expect(b.state.records[`${NS}/one`]).toBeUndefined();
+    // Offered again, and later changes elsewhere don't reach the copy kept here.
+    expect(b.engine.getAvailable(NS)).toEqual([{ key: "one", value: { name: "Work" } }]);
+    a.items.set("one", { name: "Changed" });
+    await a.engine.run();
+    await b.engine.run();
+    expect(b.items.get("one")).toEqual({ name: "Work" });
+  });
+
+  it("passes each item's last synced version to read", async () => {
+    const service = createFakeAppDataService();
+    const a = choosy(service);
+    const seen: (JsonValue | null)[] = [];
+    const source = (a.engine as unknown as { sources: SyncSource[] }).sources[0] as SyncSource;
+    const read = source.read;
+    source.read = (previous) => {
+      seen.push(previous?.("one") ?? null);
+      return read(previous);
+    };
+    a.items.set("one", { name: "Work" });
+    a.tracked.add("one");
+    await a.engine.run();
+    await a.engine.run();
+    expect(seen.at(0)).toBeNull();
+    expect(seen.at(-1)).toEqual({ name: "Work" });
+  });
+});

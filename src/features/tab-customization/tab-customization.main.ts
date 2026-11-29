@@ -47,6 +47,7 @@ const DEFAULT_CUSTOMIZATION: TabCustomization = {
 const _state = featureState<{
   customizations: Map<TabId, TabCustomization>;
   collection: Collection<PersistedCustomization>;
+  events: EventBus<AllEvents>;
 }>("tab-customization");
 
 function isDefault(c: TabCustomization): boolean {
@@ -85,7 +86,7 @@ export default defineFeature<TabCustomizationDeps>({
     const { commands, events, dataStore, getTab, isPinned } = deps;
     const customizations = new Map<TabId, TabCustomization>();
     const coll = dataStore.collection<PersistedCustomization>("tab-customizations");
-    _state.init({ customizations, collection: coll });
+    _state.init({ customizations, collection: coll, events });
 
     // ── Clean up on tab close ──────────────────────────────────────
     events.on(TABS_CLOSED, (payload) => {
@@ -155,4 +156,17 @@ export async function start(deps: TabCustomizationDeps): Promise<void> {
 /** Read-only accessor for cross-feature queries (e.g. sidebar custom title). */
 export function getCustomization(tabId: TabId): TabCustomization | undefined {
   return _state.initialized ? _state.get().customizations.get(tabId) : undefined;
+}
+
+/** Use another machine's customization of a tab in a synced workspace. */
+export function applySyncedCustomization(tabId: TabId, customization: TabCustomization): void {
+  if (!_state.initialized) return;
+  const { customizations, collection, events } = _state.get();
+  const current = customizations.get(tabId) ?? DEFAULT_CUSTOMIZATION;
+  if (
+    current.title === customization.title &&
+    current.fixedAddressDisabled === customization.fixedAddressDisabled
+  )
+    return;
+  saveOrRemove(tabId, { ...customization }, customizations, collection, events);
 }

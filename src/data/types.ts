@@ -18,6 +18,9 @@ export interface DataStore {
   settingsUnreadable?(): boolean;
   acknowledgeSettingsUnreadable?(): void;
 
+  /** Write pending collection changes to disk now; throws when one can't be written. */
+  flush?(): Promise<void>;
+
   // Lifecycle
   initialize(): Promise<void>;
   destroy(): Promise<void>;

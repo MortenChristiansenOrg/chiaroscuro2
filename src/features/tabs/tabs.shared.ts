@@ -54,6 +54,8 @@ export interface PersistedTab {
   createdAt: number;
   order: number;
   folderId: string | null;
+  /** The tab's key in its synced workspace, when it differs from its id. */
+  syncId?: string;
 }
 
 // ── Payload types ────────────────────────────────────────────────

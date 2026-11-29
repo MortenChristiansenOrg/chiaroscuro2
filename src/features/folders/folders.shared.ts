@@ -37,6 +37,8 @@ export interface PersistedFolder {
   parentFolderId: string | null;
   collapsed: boolean;
   order: number;
+  /** The folder's key in its synced workspace, when it differs from its id. */
+  syncId?: string;
 }
 
 // ── Payload types ────────────────────────────────────────────────

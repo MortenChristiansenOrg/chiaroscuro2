@@ -13,8 +13,18 @@ export interface SyncSource {
   namespace: string;
   /** The user's name for an item, from whichever version is available. */
   describe(key: string, value: JsonValue | null): string;
-  /** Every local item, keyed like its service document. Throws when local data can't be read. */
-  read(): Map<string, JsonValue>;
+  /**
+   * Every local item this machine syncs, keyed like its service document. Throws when local
+   * data can't be read. `previous` gives the version last synced for a key, for sources that
+   * keep some properties as last synced instead of following every local change.
+   */
+  read(previous?: (key: string) => JsonValue | null): Map<string, JsonValue>;
+  /**
+   * Whether this machine syncs an item. Items it doesn't are only listed as available to add
+   * (`getAvailable`), and an item that stops being synced keeps its local data but loses its
+   * history, so its absence never reads as a removal. Every item is synced when omitted.
+   */
+  tracks?(key: string): boolean;
   /**
    * Check a version from another machine; throw a readable error when it can't be used.
    * `previous` is the last version this machine synced, even if it was since removed.
@@ -126,6 +136,8 @@ export class SyncEngine {
   private readonly refused = new Map<string, string>();
   /** Both versions of each conflict as the user is shown them. */
   private readonly conflicts = new Map<string, Conflict>();
+  /** Service items this machine doesn't sync, per namespace, as of the last run. */
+  private readonly available = new Map<string, Map<string, JsonValue>>();
   private stopped = false;
   /** Whether history changed since it was last saved. */
   private dirty = false;
@@ -146,17 +158,17 @@ export class SyncEngine {
   /** Whether any local item differs from what was last synced, without asking the service. */
   hasLocalChanges(): boolean {
     for (const source of this.sources) {
-      const local = source.read();
+      const local = this.read(source);
       const prefix = `${source.namespace}/`;
       for (const [key, value] of local)
         if (!jsonEqual(value, this.state.records[prefix + key]?.base ?? null)) return true;
-      for (const id of Object.keys(this.state.records))
-        if (
-          id.startsWith(prefix) &&
-          this.state.records[id]?.base !== null &&
-          !local.has(id.slice(prefix.length))
-        )
+      for (const id of Object.keys(this.state.records)) {
+        if (!id.startsWith(prefix)) continue;
+        const key = id.slice(prefix.length);
+        // An item no longer synced here only loses its history, which can wait for a run.
+        if (this.state.records[id]?.base !== null && !local.has(key) && this.tracks(source, key))
           return true;
+      }
     }
     return false;
   }
@@ -168,6 +180,20 @@ export class SyncEngine {
 
   getIssues(): SyncIssue[] {
     return [...this.issues.values()].sort((a, b) => a.label.localeCompare(b.label));
+  }
+
+  /** Items on the service this machine could start syncing, as of the last run. */
+  getAvailable(namespace: string): { key: string; value: JsonValue }[] {
+    return [...(this.available.get(namespace) ?? [])].map(([key, value]) => ({ key, value }));
+  }
+
+  private read(source: SyncSource): Map<string, JsonValue> {
+    const prefix = `${source.namespace}/`;
+    return source.read((key) => this.state.records[prefix + key]?.base ?? null);
+  }
+
+  private tracks(source: SyncSource, key: string): boolean {
+    return source.tracks?.(key) ?? true;
   }
 
   private guard() {
@@ -194,7 +220,8 @@ export class SyncEngine {
       for (const source of this.sources) {
         this.guard();
         const remote = snapshot.get(source.namespace) ?? new Map<string, RemoteEntry>();
-        const local = source.read();
+        const local = this.read(source);
+        const available = new Map<string, JsonValue>();
         const prefix = `${source.namespace}/`;
         const keys = new Set([
           ...local.keys(),
@@ -205,8 +232,14 @@ export class SyncEngine {
             .filter((id) => id.startsWith(prefix))
             .map((id) => id.slice(prefix.length)),
         ]);
-        for (const key of keys)
+        for (const key of keys) {
+          if (!local.has(key) && !this.tracks(source, key)) {
+            this.untracked(source, key, remote.get(key) ?? null, available);
+            continue;
+          }
           await this.reconcile(source, key, local.get(key) ?? null, remote.get(key) ?? null);
+        }
+        this.available.set(source.namespace, available);
       }
       this.state.lastSyncedAt = this.now();
     } catch (error) {
@@ -291,7 +324,57 @@ export class SyncEngine {
     this.issues.clear();
     this.refused.clear();
     this.conflicts.clear();
+    this.available.clear();
     this.dirty = true;
+  }
+
+  /**
+   * An item this machine doesn't sync: forget its history, so it can't read as removed here,
+   * and list it as available to add if the service has a usable version.
+   */
+  private untracked(
+    source: SyncSource,
+    key: string,
+    remote: RemoteEntry | null,
+    available: Map<string, JsonValue>,
+  ) {
+    const id = `${source.namespace}/${key}`;
+    this.forget(id);
+    this.clear(id);
+    if (!remote || remote.deleted) return;
+    try {
+      available.set(key, source.parse(key, remote.value as JsonValue, null));
+    } catch {
+      // Not usable here, so not offered.
+    }
+  }
+
+  /**
+   * Start syncing an item that so far exists only on the service: apply the service's version
+   * locally, which creates the item, and remember it as synced.
+   */
+  async add(namespace: string, key: string): Promise<void> {
+    const { source } = this.locate(`${namespace}/${key}`);
+    const id = `${namespace}/${key}`;
+    if ((await this.currentMarker()) !== this.state.marker)
+      throw new Error("The sync service changed. Try again after the next sync.");
+    const remote = await this.client.get(namespace, key);
+    this.guard();
+    if (!remote || remote.deleted) {
+      this.available.get(namespace)?.delete(key);
+      throw new Error("It's no longer on the sync service.");
+    }
+    const value = source.parse(key, remote.value as JsonValue, null);
+    try {
+      await source.apply(key, value, null);
+    } catch (error) {
+      if (error instanceof LocalChangedError) throw new Error("It's already on this machine.");
+      throw error;
+    }
+    this.available.get(namespace)?.delete(key);
+    this.record(id, remote.revision, value, remoteFingerprint(remote));
+    this.clear(id);
+    await this.save();
   }
 
   /**
@@ -317,7 +400,7 @@ export class SyncEngine {
       remoteFingerprint(remote) !== seen.remote
     )
       throw changed();
-    const local = source.read().get(key) ?? null;
+    const local = this.read(source).get(key) ?? null;
     if (!jsonEqual(local, seen.local)) throw changed();
     try {
       if (keep === "other-machine") {
@@ -489,7 +572,7 @@ export class SyncEngine {
     if (this.refused.get(id) === sent) return;
     // Recreated here since the run read it: removing it everywhere would be wrong. The next
     // run uploads it.
-    if (value === null && source.read().has(key)) return;
+    if (value === null && this.read(source).has(key)) return;
     try {
       this.guard();
       const entry =
@@ -507,7 +590,7 @@ export class SyncEngine {
         this.guard();
         const fresh = await this.client.get(source.namespace, key);
         this.guard();
-        const local = source.read().get(key) ?? null;
+        const local = this.read(source).get(key) ?? null;
         return this.reconcile(source, key, local, fresh, attempt + 1);
       }
       if (error instanceof AppDataError && error.code === "READ_ONLY") {

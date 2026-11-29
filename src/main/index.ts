@@ -97,6 +97,7 @@ import type { SubTabsCommands, SubTabsEvents } from "../features/sub-tabs/sub-ta
 import { domainCustomizationSource, domainScriptSource } from "../features/sync/sources.main";
 import sync from "../features/sync/sync.main";
 import type { SyncCommands, SyncEvents } from "../features/sync/sync.shared";
+import { createWorkspaceSource } from "../features/sync/workspace-source.main";
 import tabContextMenu from "../features/tab-context-menu/tab-context-menu.main";
 import type {
   TabContextMenuCommands,
@@ -477,7 +478,11 @@ if (gotLock) {
       ...deps,
       directory: path.join(dataDir, "sync"),
       protection: syncProtection,
-      sources: [domainCustomizationSource, domainScriptSource],
+      sources: [
+        domainCustomizationSource,
+        domainScriptSource,
+        createWorkspaceSource({ dataStore }),
+      ],
       localDataUnreadable: () => dataStore.settingsUnreadable?.() ?? false,
       acknowledgeLocalDataUnreadable: () => dataStore.acknowledgeSettingsUnreadable?.(),
     });
@@ -604,10 +609,10 @@ if (gotLock) {
         dataDir,
         getTabsSnapshot: websiteScriptDeps.getPageSnapshots,
       });
-      // After the data it syncs has loaded.
-      await sync.start?.();
       downloads.start?.(deps);
       await startTabCustomization({ ...deps, getTab, isPinned });
+      // After the data it syncs has loaded.
+      await sync.start?.();
       terminal.start?.(deps);
       await startLocalWebApp(deps);
       await externalLink.start?.(deps);

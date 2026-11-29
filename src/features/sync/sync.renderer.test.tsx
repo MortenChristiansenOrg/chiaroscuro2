@@ -13,6 +13,7 @@ const connected: SyncState = {
   readOnly: false,
   lastSyncedAt: Date.UTC(2026, 10, 19, 12, 0),
   issues: [],
+  workspaces: [],
 };
 
 beforeEach(() => {

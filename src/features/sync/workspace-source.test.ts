@@ -1,0 +1,357 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { CommandBus } from "../../bus/command-bus";
+import { EventBus } from "../../bus/event-bus";
+import { MemoryDataStore } from "../../data/memory-store";
+import type { FolderId, TabId, WindowId, WorkspaceId } from "../../shared/types";
+import { createMockPlatform } from "../../test-utils";
+import {
+  createFakeAppDataService,
+  FAKE_APP_DATA_KEY,
+  type FakeAppDataService,
+} from "../../test-utils/fake-app-data-service";
+import folders, {
+  getFoldersForLevel,
+  getFoldersForWorkspace,
+  setFolderOrder,
+  start as startFolders,
+} from "../folders/folders.main";
+import { FOLDERS_RENAME } from "../folders/folders.shared";
+import tabCustomization, {
+  getCustomization,
+  start as startTabCustomization,
+} from "../tab-customization/tab-customization.main";
+import { TAB_CUSTOMIZATION_SET_TITLE } from "../tab-customization/tab-customization.shared";
+import tabs, {
+  getTab,
+  getTabsForWorkspace,
+  setTabFolderId,
+  setTabOrder,
+  start as startTabs,
+} from "../tabs/tabs.main";
+import {
+  TABS_ACTIVATE,
+  TABS_CLOSE,
+  TABS_CREATE,
+  TABS_REORDER,
+  TABS_TOGGLE_BOOKMARK,
+} from "../tabs/tabs.shared";
+import workspaces, { getAllWorkspaces, isPrivacyWorkspace } from "../workspaces/workspaces.main";
+import { WORKSPACES_SET_SYNCED, type Workspace } from "../workspaces/workspaces.shared";
+import { createAppDataClient } from "./app-data-client.main";
+import { WORKSPACES_NAMESPACE } from "./sync.shared";
+import { type PersistedSyncState, SyncEngine } from "./sync-engine.main";
+import { createWorkspaceSource } from "./workspace-source.main";
+
+const NS = WORKSPACES_NAMESPACE;
+const WIN = "win-1" as WindowId;
+
+function teardownAll() {
+  tabCustomization.teardown?.();
+  folders.teardown?.();
+  workspaces.teardown?.();
+  tabs.teardown?.();
+}
+afterEach(teardownAll);
+
+/**
+ * One installation with the real tabs, folders, workspaces and tab customization features.
+ * Only one machine runs at a time; `boot` starts it again from its saved data, as a restart.
+ */
+function machine(service: FakeAppDataService) {
+  const dataStore = new MemoryDataStore();
+  const history: PersistedSyncState = { service: "https://sync.example", records: {} };
+  async function boot() {
+    teardownAll();
+    // biome-ignore lint/suspicious/noExplicitAny: the features share one bus in the app too
+    const commands = new CommandBus<any>();
+    // biome-ignore lint/suspicious/noExplicitAny: as above
+    const events = new EventBus<any>();
+    const platform = createMockPlatform({
+      createTab: vi.fn(async (_window, _url, id) => id ?? (crypto.randomUUID() as TabId)),
+      closeTab: vi.fn(async () => {}),
+      navigateTab: vi.fn(async () => {}),
+    });
+    let activeTabId: TabId | undefined;
+    let activeWorkspaceId: WorkspaceId | undefined;
+    const deps = {
+      commands,
+      events,
+      platform,
+      dataStore,
+      getActiveWindowId: () => WIN as WindowId | undefined,
+      getActiveTabId: () => activeTabId,
+      setActiveTabId: (id: TabId | undefined) => {
+        activeTabId = id;
+      },
+      getActiveWorkspaceId: () => activeWorkspaceId,
+      setActiveWorkspaceId: (id: WorkspaceId) => {
+        activeWorkspaceId = id;
+      },
+    };
+    const tabDeps = {
+      ...deps,
+      isPinned: () => false,
+      getCustomization,
+      getFoldersForLevel,
+      setFolderOrder,
+      isPrivacyWorkspace,
+    };
+    const folderDeps = { ...deps, getTab, getTabsForWorkspace, setTabFolderId, setTabOrder };
+    const customizationDeps = { ...deps, getTab, isPinned: () => false };
+    tabs.register(tabDeps);
+    workspaces.register({ ...deps, getTabsForWorkspace });
+    folders.register(folderDeps);
+    tabCustomization.register(customizationDeps);
+    await workspaces.start?.({ ...deps, getTabsForWorkspace });
+    await startTabs(tabDeps);
+    await startFolders(folderDeps);
+    await startTabCustomization(customizationDeps);
+    const engine = new SyncEngine(
+      createAppDataClient({
+        url: "https://sync.example",
+        apiKey: FAKE_APP_DATA_KEY,
+        fetch: service.fetch,
+      }),
+      [createWorkspaceSource({ dataStore })],
+      history,
+      async () => {},
+    );
+    const workspace = () => getAllWorkspaces()[0] as Workspace;
+    return {
+      commands,
+      platform,
+      engine,
+      activeWorkspaceId: () => activeWorkspaceId,
+      workspace,
+      /** A bookmarked tab in the active workspace. */
+      async bookmark(url: string): Promise<TabId> {
+        const tabId = (await commands.send(TABS_CREATE, { url })) as TabId;
+        await commands.send(TABS_TOGGLE_BOOKMARK, { tabId });
+        return tabId;
+      },
+      tabs: () => getTabsForWorkspace(activeWorkspaceId as WorkspaceId),
+    };
+  }
+  return { boot, dataStore, history };
+}
+
+function remote(service: FakeAppDataService) {
+  const [key] = service.keys(NS);
+  return { key: key as string, value: service.value(NS, key as string) as Record<string, never> };
+}
+
+describe("workspace sync source", () => {
+  it("uploads a synced workspace and adds it on another machine with its tabs and folders", async () => {
+    const service = createFakeAppDataService();
+    const a = await machine(service).boot();
+    const tabId = await a.bookmark("https://example.com/docs");
+    await a.commands.send(TABS_CREATE, { url: "https://example.com/temporary" });
+    await a.commands.send("folders:toggle", { tabId });
+    const folder = getFoldersForWorkspace(a.workspace().id)[0];
+    await a.commands.send(FOLDERS_RENAME, { folderId: folder?.id as FolderId, name: "Docs" });
+    await a.commands.send(TAB_CUSTOMIZATION_SET_TITLE, { tabId, title: "Manual" });
+
+    // Nothing syncs until the workspace does.
+    await a.engine.run();
+    expect(service.keys(NS)).toEqual([]);
+
+    await a.commands.send(WORKSPACES_SET_SYNCED, { workspaceId: a.workspace().id, synced: true });
+    await a.engine.run();
+    const { key, value } = remote(service);
+    expect(key).toBe(a.workspace().syncId);
+    expect(value).toMatchObject({
+      schemaVersion: 1,
+      name: "Work",
+      folders: { [folder?.id as string]: { name: "Docs", parent: null, order: 0 } },
+      tabs: {
+        [tabId]: {
+          url: "https://example.com/docs",
+          folder: folder?.id,
+          customTitle: "Manual",
+          fixedAddressDisabled: false,
+        },
+      },
+    });
+    // Temporary tabs stay on each machine.
+    expect(Object.keys(value.tabs)).toHaveLength(1);
+
+    const machineB = machine(service);
+    const b = await machineB.boot();
+    await b.engine.run();
+    expect(getAllWorkspaces()).toHaveLength(1);
+    expect(b.engine.getAvailable(NS)).toMatchObject([{ key, value: { name: "Work" } }]);
+
+    await b.engine.add(NS, key);
+    expect(getAllWorkspaces()).toHaveLength(2);
+    const added = getAllWorkspaces().find((ws) => ws.syncId === key);
+    expect(b.activeWorkspaceId()).toBe(added?.id);
+    const [tab] = b.tabs();
+    expect(tab).toMatchObject({ url: "https://example.com/docs", bookmarked: true, order: 0 });
+    // It loads when shown, not before.
+    expect(b.platform.navigateTab).not.toHaveBeenCalled();
+    const [bFolder] = getFoldersForWorkspace(added?.id as WorkspaceId);
+    expect(bFolder).toMatchObject({ name: "Docs", collapsed: false });
+    expect(tab?.folderId).toBe(bFolder?.id);
+    expect(getCustomization(tab?.id as TabId)).toEqual({
+      title: "Manual",
+      fixedAddressDisabled: false,
+    });
+    expect(b.engine.hasLocalChanges()).toBe(false);
+
+    // A restart keeps the workspace synced and its tabs matched to the other machine's.
+    const b2 = await machineB.boot();
+    expect(b2.engine.hasLocalChanges()).toBe(false);
+  });
+
+  it("sends edits both ways and merges edits to different tabs", async () => {
+    const service = createFakeAppDataService();
+    const machineA = machine(service);
+    let a = await machineA.boot();
+    const first = await a.bookmark("https://example.com/one");
+    await a.commands.send(WORKSPACES_SET_SYNCED, { workspaceId: a.workspace().id, synced: true });
+    await a.engine.run();
+    const { key } = remote(service);
+
+    const machineB = machine(service);
+    let b = await machineB.boot();
+    await b.engine.run();
+    await b.engine.add(NS, key);
+    await b.bookmark("https://example.com/from-b");
+    await b.engine.run();
+
+    a = await machineA.boot();
+    await a.commands.send(TABS_REORDER, {
+      tabId: first,
+      targetBookmarked: true,
+      position: "after",
+    });
+    await a.commands.send(TAB_CUSTOMIZATION_SET_TITLE, { tabId: first, title: "First" });
+    await a.engine.run();
+    expect(a.tabs().map((tab) => tab.url)).toContain("https://example.com/from-b");
+    await a.engine.run();
+    expect(a.engine.getIssues()).toEqual([]);
+
+    b = await machineB.boot();
+    await b.engine.run();
+    const synced = getAllWorkspaces().find((ws) => ws.syncId === key) as { id: WorkspaceId };
+    const bTabs = getTabsForWorkspace(synced.id);
+    expect(bTabs.map((tab) => tab.url).sort()).toEqual([
+      "https://example.com/from-b",
+      "https://example.com/one",
+    ]);
+    const one = bTabs.find((tab) => tab.url === "https://example.com/one");
+    expect(getCustomization(one?.id as TabId)?.title).toBe("First");
+    expect(b.engine.getIssues()).toEqual([]);
+  });
+
+  it("closes tabs removed elsewhere, keeping an open page as a temporary tab", async () => {
+    const service = createFakeAppDataService();
+    const machineA = machine(service);
+    let a = await machineA.boot();
+    const unloaded = await a.bookmark("https://example.com/unloaded");
+    const open = await a.bookmark("https://example.com/open");
+    await a.commands.send(WORKSPACES_SET_SYNCED, { workspaceId: a.workspace().id, synced: true });
+    await a.engine.run();
+    const { key } = remote(service);
+
+    const machineB = machine(service);
+    let b = await machineB.boot();
+    await b.engine.run();
+    await b.engine.add(NS, key);
+    const openHere = b.tabs().find((tab) => tab.url === "https://example.com/open");
+    await b.commands.send(TABS_ACTIVATE, { tabId: openHere?.id as TabId });
+
+    a = await machineA.boot();
+    await a.commands.send(TABS_CLOSE, { tabId: unloaded });
+    await a.commands.send(TABS_TOGGLE_BOOKMARK, { tabId: open });
+    await a.engine.run();
+    expect(Object.keys(remote(service).value.tabs)).toEqual([]);
+
+    b = await machineB.boot();
+    // Open the page again after the restart.
+    const synced = getAllWorkspaces().find((ws) => ws.syncId === key) as Workspace;
+    const reopened = getTabsForWorkspace(synced.id).find(
+      (tab) => tab.url === "https://example.com/open",
+    );
+    await b.commands.send(TABS_ACTIVATE, { tabId: reopened?.id as TabId });
+    await b.engine.run();
+    expect(getTabsForWorkspace(synced.id).map((tab) => [tab.url, tab.bookmarked])).toEqual([
+      ["https://example.com/open", false],
+    ]);
+  });
+
+  it("stops syncing a workspace without changing it or the service", async () => {
+    const service = createFakeAppDataService();
+    const machineA = machine(service);
+    let a = await machineA.boot();
+    await a.bookmark("https://example.com/one");
+    await a.commands.send(WORKSPACES_SET_SYNCED, { workspaceId: a.workspace().id, synced: true });
+    await a.engine.run();
+    const { key, value } = remote(service);
+
+    await a.commands.send(WORKSPACES_SET_SYNCED, { workspaceId: a.workspace().id, synced: false });
+    expect(a.workspace().syncId).toBeUndefined();
+    await a.engine.run();
+    expect(remote(service).value).toEqual(value);
+    expect(a.tabs()).toHaveLength(1);
+    expect(machineA.history.records[`${NS}/${key}`]).toBeUndefined();
+
+    // Still stopped after a restart, and offered to add back as a copy.
+    a = await machineA.boot();
+    expect(a.workspace().syncId).toBeUndefined();
+    await a.engine.run();
+    expect(a.engine.getAvailable(NS)).toMatchObject([{ key }]);
+
+    // Syncing it again starts a new synced workspace.
+    await a.commands.send(WORKSPACES_SET_SYNCED, { workspaceId: a.workspace().id, synced: true });
+    expect(a.workspace().syncId).not.toBe(key);
+  });
+
+  it("keeps the synced title while a page's address stays the same", async () => {
+    const service = createFakeAppDataService();
+    const a = await machine(service).boot();
+    const tabId = await a.bookmark("https://example.com/inbox");
+    const tab = getTab(tabId);
+    if (tab) tab.title = "Inbox";
+    await a.commands.send(WORKSPACES_SET_SYNCED, { workspaceId: a.workspace().id, synced: true });
+    await a.engine.run();
+    if (tab) tab.title = "Inbox (3)";
+    expect(a.engine.hasLocalChanges()).toBe(false);
+    expect(remote(service).value.tabs[tabId]).toMatchObject({ title: "Inbox" });
+  });
+
+  it("reports another machine's version that can't be used", async () => {
+    const source = createWorkspaceSource({ dataStore: new MemoryDataStore() });
+    const valid = {
+      schemaVersion: 1,
+      name: "Work",
+      icon: "W",
+      color: "red",
+      folders: { a: { name: "A", parent: "b", order: 0 }, b: { name: "B", parent: "a", order: 1 } },
+      tabs: {},
+    };
+    expect(() => source.parse("ws", valid, null)).toThrow("nests a folder in itself");
+    expect(() =>
+      source.parse(
+        "ws",
+        {
+          ...valid,
+          folders: {},
+          tabs: {
+            t: {
+              url: "javascript:alert(1)",
+              title: "",
+              favicon: "",
+              folder: null,
+              order: 0,
+              customTitle: null,
+              fixedAddressDisabled: false,
+            },
+          },
+        },
+        null,
+      ),
+    ).toThrow("isn't a web address");
+    expect(() => source.parse("ws", { ...valid, schemaVersion: 2 }, null)).toThrow("newer version");
+  });
+});
