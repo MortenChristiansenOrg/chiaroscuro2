@@ -376,9 +376,11 @@ describe("JsonDataStore", () => {
     expect(JSON.parse(fs.readFileSync(path.join(dataDir, "items.json"), "utf8"))).toHaveLength(2);
     expect(sync).not.toHaveBeenCalled();
     await store.flush();
-    expect(sync).toHaveBeenCalledTimes(1);
+    // The file, and on Linux and macOS its folder.
+    const durable = process.platform === "win32" ? 1 : 2;
+    expect(sync).toHaveBeenCalledTimes(durable);
     await store.flush();
-    expect(sync).toHaveBeenCalledTimes(1);
+    expect(sync).toHaveBeenCalledTimes(durable);
     sync.mockRestore();
   });
 });

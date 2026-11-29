@@ -131,6 +131,26 @@ function writeAtomically(filePath: string, text: string, durable = true) {
     fs.rmSync(temp, { force: true });
     throw error;
   }
+  if (durable) syncDirectory(path.dirname(filePath));
+}
+
+/**
+ * Flush a folder's entries to disk, so a file just renamed into it survives a power loss.
+ * Windows can't open a folder for this. The rename has happened by then, so a file system
+ * that refuses only costs that protection; it's logged rather than reported as a failed save.
+ */
+function syncDirectory(directory: string) {
+  if (process.platform === "win32") return;
+  try {
+    const fd = fs.openSync(directory, "r");
+    try {
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch (error) {
+    console.error(`Failed to flush ${directory} to disk:`, error);
+  }
 }
 
 /** Names of the collections saved at least once, one per line. */
@@ -349,6 +369,7 @@ export class JsonDataStore implements DataStore {
         fs.closeSync(fd);
       }
       renameWithRetry(temp, this.settingsPath);
+      syncDirectory(this.dataDir);
     } catch (error) {
       fs.rmSync(temp, { force: true });
       const code = (error as NodeJS.ErrnoException).code ?? "";
