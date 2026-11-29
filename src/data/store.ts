@@ -83,9 +83,16 @@ class JsonCollection<T> extends MemoryCollection<T> {
     }, FLUSH_DELAY_MS);
   }
 
-  /** Write pending changes now. A failed write is retried later; `rethrow` also reports it. */
-  flush(options?: { rethrow?: boolean }): void {
-    if (!this.dirty) return;
+  /** Written since it was last flushed to disk. */
+  private unsynced = false;
+
+  /**
+   * Write pending changes now. A failed write is retried later; `rethrow` also reports it.
+   * Routine saves don't wait for the disk; `durable` does, also for what they wrote.
+   */
+  flush(options?: { rethrow?: boolean; durable?: boolean }): void {
+    const durable = options?.durable ?? false;
+    if (!this.dirty && !(durable && this.unsynced)) return;
     if (this.flushTimer !== undefined) {
       clearTimeout(this.flushTimer);
       this.flushTimer = undefined;
@@ -93,8 +100,9 @@ class JsonCollection<T> extends MemoryCollection<T> {
     try {
       if (!this.quarantine())
         throw new Error(`${this.filePath} isn't saved while its unreadable copy is kept.`);
-      writeAtomically(this.filePath, JSON.stringify(this._getAllDocs()));
+      writeAtomically(this.filePath, JSON.stringify(this._getAllDocs()), durable);
       this.dirty = false;
+      this.unsynced = !durable;
       this.hooks.onWritten();
     } catch (err) {
       this.scheduleFlush();
@@ -104,14 +112,17 @@ class JsonCollection<T> extends MemoryCollection<T> {
   }
 }
 
-/** Write a complete copy, flush it to disk and swap it in, so a crash never leaves half a file. */
-function writeAtomically(filePath: string, text: string) {
+/**
+ * Write a complete copy and swap it in, so a crash of the browser never leaves half a file.
+ * `durable` also flushes it to disk first, so it survives a power loss; that blocks for longer.
+ */
+function writeAtomically(filePath: string, text: string, durable = true) {
   const temp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
   try {
     const fd = fs.openSync(temp, "w");
     try {
       fs.writeFileSync(fd, text);
-      fs.fsyncSync(fd);
+      if (durable) fs.fsyncSync(fd);
     } finally {
       fs.closeSync(fd);
     }
@@ -267,7 +278,7 @@ export class JsonDataStore implements DataStore {
   async destroy(): Promise<void> {
     // Synchronous final flush of all collections
     for (const col of this.collections.values()) {
-      col.flush();
+      col.flush({ durable: true });
     }
     if (this.dirty) {
       try {
@@ -280,7 +291,7 @@ export class JsonDataStore implements DataStore {
   }
 
   async flush(): Promise<void> {
-    for (const col of this.collections.values()) col.flush({ rethrow: true });
+    for (const col of this.collections.values()) col.flush({ rethrow: true, durable: true });
     if (this.manifestPending) this.writeManifest();
   }
 

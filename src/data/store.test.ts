@@ -364,4 +364,21 @@ describe("JsonDataStore", () => {
     await store.flush();
     expect(fs.readFileSync(manifest, "utf8").split("\n")).toContain("tabs");
   });
+
+  it("waits for the disk only when a save must be durable", async () => {
+    const col = store.collection<TestDoc>("items");
+    // Saved once, so the list of saved collections is already written.
+    await col.insert({ id: "0", name: "A", value: 0 });
+    await store.flush();
+    const sync = vi.spyOn(fs, "fsyncSync");
+    await col.insert({ id: "1", name: "A", value: 1 });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(JSON.parse(fs.readFileSync(path.join(dataDir, "items.json"), "utf8"))).toHaveLength(2);
+    expect(sync).not.toHaveBeenCalled();
+    await store.flush();
+    expect(sync).toHaveBeenCalledTimes(1);
+    await store.flush();
+    expect(sync).toHaveBeenCalledTimes(1);
+    sync.mockRestore();
+  });
 });
