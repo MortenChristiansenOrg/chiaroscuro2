@@ -100,7 +100,7 @@ class JsonCollection<T> extends MemoryCollection<T> {
     try {
       if (!this.quarantine())
         throw new Error(`${this.filePath} isn't saved while its unreadable copy is kept.`);
-      writeAtomically(this.filePath, JSON.stringify(this._getAllDocs()), durable);
+      saveFile(this.filePath, JSON.stringify(this._getAllDocs()), durable);
       this.dirty = false;
       this.unsynced = !durable;
       this.hooks.onWritten();
@@ -113,16 +113,22 @@ class JsonCollection<T> extends MemoryCollection<T> {
 }
 
 /**
- * Write a complete copy and swap it in, so a crash of the browser never leaves half a file.
- * `durable` also flushes it to disk first, so it survives a power loss; that blocks for longer.
+ * Write a complete copy, flush it to disk and swap it in, so neither a crash nor a power loss
+ * leaves half a file. That blocks for longer, and on Windows a scanner holding the new file
+ * can make the swap wait, so routine saves (`durable` false) write the file directly: a file
+ * a crash leaves half written is caught when loading as lost data and kept aside.
  */
-function writeAtomically(filePath: string, text: string, durable = true) {
+function saveFile(filePath: string, text: string, durable = true) {
+  if (!durable) {
+    fs.writeFileSync(filePath, text);
+    return;
+  }
   const temp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
   try {
     const fd = fs.openSync(temp, "w");
     try {
       fs.writeFileSync(fd, text);
-      if (durable) fs.fsyncSync(fd);
+      fs.fsyncSync(fd);
     } finally {
       fs.closeSync(fd);
     }
@@ -131,7 +137,7 @@ function writeAtomically(filePath: string, text: string, durable = true) {
     fs.rmSync(temp, { force: true });
     throw error;
   }
-  if (durable) syncDirectory(path.dirname(filePath));
+  syncDirectory(path.dirname(filePath));
 }
 
 /**
@@ -230,7 +236,7 @@ export class JsonDataStore implements DataStore {
   /** Throws when it can't be written; it is written again with the next save or flush. */
   private writeManifest() {
     this.manifestPending = true;
-    writeAtomically(
+    saveFile(
       path.join(this.dataDir, COLLECTIONS_MANIFEST),
       `${[...this.saved].join("\n")}\n`,
     );

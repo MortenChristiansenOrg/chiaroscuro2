@@ -65,8 +65,9 @@ JSON documents with revisions. Sync is optional and off until a machine is conne
   then. A settings file missing at startup counts as lost too, and is recorded the same way,
   as does a collection file (such as `tabs.json`) that was saved before but is missing or
   unreadable at startup; an unreadable one is kept as `<name>.json.unreadable-<time>-<id>`.
-  Collection files are written atomically; routine saves don't wait for the disk, and the
-  saves sync relies on (and the last one at quit) do.
+  The saves sync relies on, and the last one at quit, write collection files atomically and
+  wait for the disk; routine saves write them directly, and a file a crash left half written
+  counts as lost.
   The next run brings everything back from the service and removes nothing anywhere.
 - Each service holds a `meta/history` document with a random id, created by the first
   machine that syncs. A machine that finds a different id, or none, forgets its history:
