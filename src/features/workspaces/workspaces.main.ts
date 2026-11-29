@@ -58,6 +58,7 @@ const _state = featureState<{
   emitUpdated: (ws: Workspace) => void;
   emitCreated: (ws: Workspace) => void;
   switchTo: (id: WorkspaceId) => Promise<void>;
+  remove: (id: WorkspaceId) => void;
 }>("workspaces");
 
 export function getWorkspace(id: WorkspaceId): Workspace | undefined {
@@ -129,6 +130,11 @@ export default defineFeature<Deps>({
         emitListChanged();
       },
       switchTo: (workspaceId) => commands.send(WORKSPACES_SWITCH, { workspaceId }),
+      remove(workspaceId) {
+        wsCollection.remove(workspaceId).catch(logError("workspaces", "remove"));
+        events.emit(WORKSPACES_DELETED, { workspaceId });
+        emitListChanged();
+      },
     });
 
     // Keep workspace activeTabId up-to-date on every non-pinned tab activation,
@@ -526,11 +532,18 @@ export default defineFeature<Deps>({
 
 export type SyncedWorkspaceLook = Pick<Workspace, "name" | "icon" | "color">;
 
-/** Create a workspace another machine syncs, without tabs yet. Returns its id. */
-export function createSyncedWorkspace(syncId: string, look: SyncedWorkspaceLook): WorkspaceId {
+/**
+ * Create a workspace another machine syncs, with the id its tabs and folders were created
+ * under. Returns its id.
+ */
+export function createSyncedWorkspace(
+  syncId: string,
+  look: SyncedWorkspaceLook,
+  id = crypto.randomUUID() as WorkspaceId,
+): WorkspaceId {
   const { workspaces, save, emitCreated } = _state.get();
   const ws: Workspace = {
-    id: crypto.randomUUID() as WorkspaceId,
+    id,
     ...look,
     privacyMode: false,
     activeTabId: null,
@@ -560,6 +573,12 @@ export function stopSyncingWorkspace(id: WorkspaceId): void {
   delete ws.syncId;
   save(ws);
   emitUpdated(ws);
+}
+
+/** Remove a synced workspace that couldn't be added completely. */
+export function removeSyncedWorkspace(id: WorkspaceId): void {
+  const { workspaces, remove } = _state.get();
+  if (workspaces.delete(id)) remove(id);
 }
 
 export async function switchToWorkspace(id: WorkspaceId): Promise<void> {

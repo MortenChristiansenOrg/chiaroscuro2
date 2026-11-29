@@ -60,7 +60,10 @@ JSON documents with revisions. Sync is optional and off until a machine is conne
   startup. In the latter case the store keeps the file as
   `settings.json.unreadable-<time>-<id>` and records the loss in `settings.unreadable`
   until sync has forgotten its history, at the next start, even if the key can't be read
-  then. A settings file missing at startup counts as lost too, and is recorded the same way.
+  then. A settings file missing at startup counts as lost too, and is recorded the same way,
+  as does a collection file (such as `tabs.json`) that was saved before but is missing or
+  unreadable at startup; an unreadable one is kept as `<name>.json.unreadable-<time>-<id>`.
+  Collection files are written atomically.
   The next run brings everything back from the service and removes nothing anywhere.
 - Each service holds a `meta/history` document with a random id, created by the first
   machine that syncs. A machine that finds a different id, or none, forgets its history:
@@ -89,6 +92,10 @@ JSON documents with revisions. Sync is optional and off until a machine is conne
   flight, including a connection attempt still checking its key or reconnecting at
   startup, and nothing changes or saves after it. A conflict choice names both versions as shown (and the service's history
   id) and is refused if the service's document differs in any way.
+- Merging two versions checks the result like a version from another machine; a merge that
+  isn't valid is a conflict.
+- An item that stops syncing while a run or a conflict choice is in progress is left alone:
+  a retry or choice never reads its absence as a removal.
 - A write rejected because another machine wrote first (`409 REVISION_CONFLICT`) is
   reconciled again with the newer version. An item that keeps changing waits for the next
   run after three attempts, without holding up the others.
@@ -120,20 +127,27 @@ JSON documents with revisions. Sync is optional and off until a machine is conne
   other machines keep their copy, and syncing it again later starts a new synced workspace.
   The list of workspaces to add is refreshed by every sync.
 - Adding a synced workspace creates it with the other machine's name, icon, color, folders and
-  tabs, and switches to it. Its tabs load when first shown. Adding one again after stopping it
-  creates another copy.
+  tabs, and switches to it. Its tabs load when first shown. If any part can't be created,
+  nothing is added and it can be tried again. Adding one again after stopping it creates
+  another copy. A synced workspace whose document this machine can't use isn't offered.
 - What syncs: the workspace's name, icon and color; its folders (name, parent folder, order);
   its bookmarked tabs (saved address, title, icon, folder, order) and each tab's customization
   (custom title, whether its address follows browsing). Temporary tabs, pinned tabs, pages
-  built into the browser, addresses other than `http`, `https` and `file`, privacy mode and
-  whether a folder is collapsed stay on each machine.
+  built into the browser, addresses other than `http` and `https` (local files stay local),
+  privacy mode and whether a folder is collapsed stay on each machine.
 - A bookmarked tab's saved address is its fixed address, or its current address when its
   address follows browsing. A page's title and icon keep their synced version while its
   saved address stays the same, so browsing doesn't sync them over and over; a title that
-  was only the address, or a missing icon, is replaced once the page provides one.
+  was only the address, or a missing icon, is replaced once the page provides one. While the
+  tab shows another page than its saved address, the address stands in for the title and the
+  icon stays empty. A tab whose address follows browsing keeps its last synced address while
+  it is on one that can't sync (such as `about:blank`), so it isn't read as removed.
 - Another machine's changes merge per property, as for other items: different tabs or folders
   added or changed on two machines combine. Changing the same property of the same tab or
-  folder on both, or reordering the same level on both, is a conflict for the whole workspace.
+  folder on both is a conflict for the whole workspace, and so is a combination that isn't a
+  valid workspace, such as two folders each moved into the other. Items added at the same
+  place on two machines can share a position; each machine then keeps its own order for them
+  until one is moved.
 - Applying another machine's version leaves pages loaded here alone: a changed address is used
   when the tab next loads, except that a loaded tab whose address follows browsing goes to the
   new address. A tab removed on another machine closes here if it hasn't loaded; a loaded page

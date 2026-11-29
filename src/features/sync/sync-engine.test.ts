@@ -16,7 +16,7 @@ import {
 const NS = "items";
 
 /** One installation: its own local items and sync state, sharing the service. */
-function machine(service: FakeAppDataService, apiKey = FAKE_APP_DATA_KEY) {
+function machine(service: Pick<FakeAppDataService, "fetch">, apiKey = FAKE_APP_DATA_KEY) {
   const items = new Map<string, JsonValue>();
   const source: SyncSource = {
     namespace: NS,
@@ -670,7 +670,7 @@ describe("SyncEngine", () => {
 
 describe("SyncEngine with items each machine chooses to sync", () => {
   /** A machine that syncs only the items in `tracked`, as with workspaces. */
-  function choosy(service: FakeAppDataService) {
+  function choosy(service: Pick<FakeAppDataService, "fetch">) {
     const m = machine(service);
     const tracked = new Set<string>();
     const source = (m.engine as unknown as { sources: SyncSource[] }).sources[0] as SyncSource;
@@ -761,5 +761,60 @@ describe("SyncEngine with items each machine chooses to sync", () => {
     await a.engine.run();
     expect(seen.at(0)).toBeNull();
     expect(seen.at(-1)).toEqual({ name: "Work" });
+  });
+
+  it("doesn't remove an item that stopped syncing while retrying a write", async () => {
+    const service = createFakeAppDataService();
+    let race: (() => void) | undefined;
+    const racing = {
+      ...service,
+      fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (init?.method === "PUT" && race) {
+          race();
+          race = undefined;
+        }
+        return service.fetch(input, init);
+      }) as typeof fetch,
+    };
+    const a = choosy(racing);
+    a.items.set("one", { name: "Work" });
+    a.tracked.add("one");
+    await a.engine.run();
+    a.items.set("one", { name: "Mine" });
+    // Another machine writes first, and the user stops syncing it meanwhile.
+    race = () => {
+      service.write(NS, "one", { name: "Theirs" });
+      a.tracked.delete("one");
+    };
+    await a.engine.run();
+    expect(service.value(NS, "one")).toEqual({ name: "Theirs" });
+    expect(a.engine.getIssues()).toEqual([]);
+    expect(a.items.get("one")).toEqual({ name: "Mine" });
+    expect(a.state.records[`${NS}/one`]).toBeUndefined();
+  });
+
+  it("shows a conflict when two edits merge into a version that isn't valid", async () => {
+    const service = createFakeAppDataService();
+    const a = machine(service);
+    const b = machine(service);
+    for (const m of [a, b]) {
+      const source = (m.engine as unknown as { sources: SyncSource[] }).sources[0] as SyncSource;
+      const parse = source.parse;
+      source.parse = (key, value, previous) => {
+        const record = value as { p?: number; q?: number };
+        if (record.p && record.q) throw new Error("p and q can't both be set.");
+        return parse(key, value, previous);
+      };
+    }
+    a.items.set("one", { name: "x" });
+    await a.engine.run();
+    await b.engine.run();
+    a.items.set("one", { name: "x", p: 1 });
+    b.items.set("one", { name: "x", q: 1 });
+    await a.engine.run();
+    await b.engine.run();
+    expect(b.items.get("one")).toEqual({ name: "x", q: 1 });
+    expect(b.engine.getIssues()).toMatchObject([{ kind: "conflict" }]);
+    expect(service.value(NS, "one")).toEqual({ name: "x", p: 1 });
   });
 });

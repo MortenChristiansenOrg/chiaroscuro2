@@ -255,4 +255,34 @@ describe("JsonDataStore", () => {
     write.mockRestore();
     expect(await store.getSetting("kept")).toBe(1);
   });
+
+  it("reports a collection saved before that is missing or unreadable as possibly lost", async () => {
+    // Settings exist, so a fresh start isn't itself a loss.
+    await store.setSetting("x", 1);
+    store.acknowledgeSettingsUnreadable();
+    await store.collection<TestDoc>("tabs").insert({ id: "1", name: "A", value: 1 });
+    await store.collection<TestDoc>("folders").insert({ id: "1", name: "A", value: 1 });
+    await store.destroy();
+
+    fs.rmSync(path.join(dataDir, "tabs.json"));
+    let next = new JsonDataStore(dataDir);
+    await next.initialize();
+    next.collection("never-saved");
+    expect(next.settingsUnreadable()).toBe(false);
+    next.collection("tabs");
+    expect(next.settingsUnreadable()).toBe(true);
+    next.acknowledgeSettingsUnreadable();
+    await next.destroy();
+
+    fs.writeFileSync(path.join(dataDir, "folders.json"), "{ not json");
+    next = new JsonDataStore(dataDir);
+    await next.initialize();
+    expect(await next.collection<TestDoc>("folders").findMany({})).toEqual([]);
+    expect(next.settingsUnreadable()).toBe(true);
+    // The unreadable file is kept for recovery.
+    expect(
+      fs.readdirSync(dataDir).some((name) => name.startsWith("folders.json.unreadable-")),
+    ).toBe(true);
+    await next.destroy();
+  });
 });

@@ -192,6 +192,15 @@ export class SyncEngine {
     return source.read((key) => this.state.records[prefix + key]?.base ?? null);
   }
 
+  private valid(source: SyncSource, key: string, value: JsonValue, previous: JsonValue | null) {
+    try {
+      source.parse(key, value, previous);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   private tracks(source: SyncSource, key: string): boolean {
     return source.tracks?.(key) ?? true;
   }
@@ -401,6 +410,12 @@ export class SyncEngine {
     )
       throw changed();
     const local = this.read(source).get(key) ?? null;
+    if (local === null && !this.tracks(source, key)) {
+      this.clear(id);
+      this.forget(id);
+      await this.save();
+      throw new Error("It no longer syncs on this machine.");
+    }
     if (!jsonEqual(local, seen.local)) throw changed();
     try {
       if (keep === "other-machine") {
@@ -439,6 +454,13 @@ export class SyncEngine {
   ): Promise<void> {
     this.guard();
     const id = `${source.namespace}/${key}`;
+    // Stopped syncing here since the run started, as when retrying after another machine
+    // wrote first: its absence isn't a removal.
+    if (local === null && !this.tracks(source, key)) {
+      this.forget(id);
+      this.clear(id);
+      return;
+    }
     let record: SyncRecord | undefined = this.state.records[id];
     const previous = record?.base ?? record?.known ?? null;
     let remoteValue: JsonValue | null = null;
@@ -489,7 +511,9 @@ export class SyncEngine {
     }
     if (local !== null && remoteValue !== null) {
       const result = merge3(base ?? undefined, local, remoteValue);
-      if (result.merged) {
+      // Two valid versions can combine into an invalid one, such as two folders each moved
+      // into the other. That is a conflict.
+      if (result.merged && this.valid(source, key, result.value as JsonValue, previous)) {
         const merged = result.value as JsonValue;
         if (!jsonEqual(merged, local)) {
           try {

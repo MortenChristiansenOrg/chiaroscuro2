@@ -10,17 +10,38 @@ class JsonCollection<T> extends MemoryCollection<T> {
   private dirty = false;
   private flushTimer: ReturnType<typeof setTimeout> | undefined;
 
-  constructor(private filePath: string) {
+  /**
+   * `existedBefore` says whether this collection was saved before, so a missing file means it
+   * was lost. A lost or unreadable file is reported with `onLoss`, so sync doesn't read its
+   * documents as removed; an unreadable one is kept aside for recovery.
+   */
+  constructor(
+    private filePath: string,
+    existedBefore: boolean,
+    private hooks: { onLoss: () => void; onWritten: () => void },
+  ) {
     super();
 
     // Load existing data from disk
     if (fs.existsSync(filePath)) {
       try {
-        const data = JSON.parse(fs.readFileSync(filePath, "utf-8")) as T[];
-        this._loadDocs(data);
-      } catch {
-        // Corrupted file, start fresh
+        const data: unknown = JSON.parse(fs.readFileSync(filePath, "utf-8"));
+        if (!Array.isArray(data)) throw new Error("A collection must be a JSON array.");
+        this._loadDocs(data as T[]);
+      } catch (error) {
+        console.error(`Failed to read ${filePath}; starting empty:`, error);
+        hooks.onLoss();
+        try {
+          renameWithRetry(
+            filePath,
+            `${filePath}.unreadable-${Date.now()}-${randomUUID().slice(0, 8)}`,
+          );
+        } catch (renameError) {
+          console.error(`Failed to keep the unreadable ${filePath}:`, renameError);
+        }
       }
+    } else if (existedBefore) {
+      hooks.onLoss();
     }
 
     // Schedule flush on any mutation
@@ -44,8 +65,9 @@ class JsonCollection<T> extends MemoryCollection<T> {
       this.flushTimer = undefined;
     }
     try {
-      fs.writeFileSync(this.filePath, JSON.stringify(this._getAllDocs()));
+      writeAtomically(this.filePath, JSON.stringify(this._getAllDocs()));
       this.dirty = false;
+      this.hooks.onWritten();
     } catch (err) {
       this.scheduleFlush();
       console.error(`Failed to flush ${this.filePath}:`, err);
@@ -53,6 +75,27 @@ class JsonCollection<T> extends MemoryCollection<T> {
     }
   }
 }
+
+/** Write a complete copy, flush it to disk and swap it in, so a crash never leaves half a file. */
+function writeAtomically(filePath: string, text: string) {
+  const temp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    const fd = fs.openSync(temp, "w");
+    try {
+      fs.writeFileSync(fd, text);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    renameWithRetry(temp, filePath);
+  } catch (error) {
+    fs.rmSync(temp, { force: true });
+    throw error;
+  }
+}
+
+/** Names of the collections saved at least once, one per line. */
+const COLLECTIONS_MANIFEST = "collections.manifest";
 
 /** Present while settings that couldn't be read at startup haven't been dealt with. */
 const UNREADABLE_MARKER = "settings.unreadable";
@@ -91,12 +134,39 @@ export class JsonDataStore implements DataStore {
    */
   private lost = false;
 
+  /** Collections saved at least once, read from the manifest. */
+  private saved = new Set<string>();
+
   constructor(private dataDir: string) {
     this.settingsPath = path.join(dataDir, "settings.json");
   }
 
+  private readManifest() {
+    try {
+      const text = fs.readFileSync(path.join(this.dataDir, COLLECTIONS_MANIFEST), "utf-8");
+      this.saved = new Set(text.split("\n").filter(Boolean));
+    } catch {
+      // None yet: collections saved before it existed are only known once saved again.
+    }
+  }
+
+  private markSaved(name: string) {
+    if (this.saved.has(name)) return;
+    this.saved.add(name);
+    try {
+      writeAtomically(
+        path.join(this.dataDir, COLLECTIONS_MANIFEST),
+        `${[...this.saved].join("\n")}\n`,
+      );
+    } catch (error) {
+      this.saved.delete(name);
+      console.error("Failed to record a saved collection:", error);
+    }
+  }
+
   async initialize(): Promise<void> {
     fs.mkdirSync(this.dataDir, { recursive: true });
+    this.readManifest();
     // Missing (or a link to nothing) is normal on first start, but may also mean the file was
     // deleted; those who depend on it treat both alike.
     if (!fs.existsSync(this.settingsPath)) {
@@ -178,7 +248,14 @@ export class JsonDataStore implements DataStore {
     }
     if (!this.collections.has(name)) {
       const filePath = path.join(this.dataDir, `${name}.json`);
-      this.collections.set(name, new JsonCollection<unknown>(filePath));
+      this.collections.set(
+        name,
+        new JsonCollection<unknown>(filePath, this.saved.has(name), {
+          // Lost local data reads as removals to sync, which forgets its history instead.
+          onLoss: () => this.recordLoss(),
+          onWritten: () => this.markSaved(name),
+        }),
+      );
     }
     return this.collections.get(name) as unknown as Collection<T>;
   }

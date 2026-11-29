@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { DataStore } from "../../data/types";
+import { logError } from "../../shared/log";
 import type { FolderId, TabId, WorkspaceId } from "../../shared/types";
 import {
   applySyncedFolder,
@@ -15,6 +16,7 @@ import {
 } from "../tab-customization/tab-customization.main";
 import {
   applySyncedTab,
+  closeSyncedTab as closeTab,
   getSavedTabAddress,
   getTabSyncKey,
   getTabsForWorkspace,
@@ -25,6 +27,7 @@ import type { Tab } from "../tabs/tabs.shared";
 import {
   createSyncedWorkspace,
   getAllWorkspaces,
+  removeSyncedWorkspace as removeWorkspace,
   stopSyncingWorkspace,
   switchToWorkspace,
   updateSyncedWorkspace,
@@ -102,7 +105,8 @@ type TabRecord = WorkspaceRecord["tabs"][string];
 
 function isSyncableUrl(url: string): boolean {
   try {
-    return ["http:", "https:", "file:"].includes(new URL(url).protocol);
+    // Local files stay local: another machine's version must not open them here.
+    return ["http:", "https:"].includes(new URL(url).protocol);
   } catch {
     return false;
   }
@@ -145,19 +149,28 @@ function snapshot(ws: Workspace, previous: JsonValue | null): WorkspaceRecord {
       order: folder.order,
     };
   for (const tab of syncedTabs(ws.id)) {
-    const url = getSavedTabAddress(tab.id) ?? tab.url;
-    if (!isSyncableUrl(url) || url.length > 8192) continue;
     const key = getTabSyncKey(tab.id);
     const last = Object.hasOwn(earlier, key) ? (earlier[key] as Partial<TabRecord>) : undefined;
+    let url = getSavedTabAddress(tab.id) ?? tab.url;
+    if (!isSyncableUrl(url) || url.length > 8192) {
+      // An address that can't sync, such as about:blank in a tab that follows browsing, keeps
+      // the last synced one, so the tab isn't read as removed elsewhere.
+      if (typeof last?.url !== "string") continue;
+      url = last.url;
+    }
     const same = last?.url === url;
-    const favicon = tab.favicon.length <= MAX_FAVICON_LENGTH ? tab.favicon : "";
+    // The page shown may be another than the saved address; its title and icon aren't this one's.
+    const showing = tab.url === url;
+    const favicon = showing && tab.favicon.length <= MAX_FAVICON_LENGTH ? tab.favicon : "";
     const customization = getCustomization(tab.id);
     record.tabs[key] = {
       url,
       title:
         same && typeof last.title === "string" && last.title !== url
           ? last.title
-          : tab.title.slice(0, 4096),
+          : showing
+            ? tab.title.slice(0, 4096)
+            : url,
       favicon: same && typeof last.favicon === "string" && last.favicon ? last.favicon : favicon,
       folder: (tab.folderId && folderKeys.get(tab.folderId)) ?? null,
       order: tab.order,
@@ -178,7 +191,7 @@ function findWorkspace(key: string): Workspace | undefined {
  * on each machine, and so does whether a folder is collapsed.
  */
 export function createWorkspaceSource(deps: { dataStore: DataStore }): SyncSource {
-  return {
+  const source: SyncSource = {
     namespace: WORKSPACES_NAMESPACE,
     describe(_key, value) {
       const name = asRecord(value)?.name;
@@ -207,71 +220,105 @@ export function createWorkspaceSource(deps: { dataStore: DataStore }): SyncSourc
       if (value === null) {
         // Removed from the service: this machine keeps the workspace as it is.
         if (ws) stopSyncingWorkspace(ws.id);
+        await deps.dataStore.flush?.();
         return;
       }
       const record = value as WorkspaceRecord;
       const look = { name: record.name, icon: record.icon, color: record.color };
-      const workspaceId = ws?.id ?? createSyncedWorkspace(key, look);
-      if (ws) updateSyncedWorkspace(ws.id, look);
-
-      // Folders first, so tabs can go into them.
-      const localFolders = new Map(
-        getFoldersForWorkspace(workspaceId).map((folder) => [getFolderSyncKey(folder.id), folder]),
-      );
-      const folderIds = new Map<string, FolderId>();
-      for (const folderKey of Object.keys(record.folders))
-        folderIds.set(
-          folderKey,
-          localFolders.get(folderKey)?.id ?? (crypto.randomUUID() as FolderId),
-        );
-      for (const [folderKey, folder] of Object.entries(record.folders))
-        applySyncedFolder(workspaceId, folderKey, folderIds.get(folderKey) as FolderId, {
-          name: folder.name,
-          parentFolderId: folder.parent === null ? null : (folderIds.get(folder.parent) ?? null),
-          order: folder.order,
-        });
-
-      // Any tab of the workspace, so a tab made temporary here becomes a saved tab again.
-      const localTabs = new Map<string, Tab>();
-      for (const tab of getTabsForWorkspace(workspaceId))
-        if (!tab.builtIn && !isPinned(tab.id)) localTabs.set(getTabSyncKey(tab.id), tab);
-      for (const [tabKey, tab] of Object.entries(record.tabs)) {
-        const existing = localTabs.get(tabKey);
-        const customization = {
-          title: tab.customTitle,
-          fixedAddressDisabled: tab.fixedAddressDisabled,
-        };
-        // An existing tab's address follows its customization, so that comes first.
-        if (existing) applySyncedCustomization(existing.id, customization);
-        const tabId = await applySyncedTab(workspaceId, tabKey, existing?.id, {
-          url: tab.url,
-          title: tab.title,
-          favicon: tab.favicon,
-          folderId: tab.folder === null ? null : (folderIds.get(tab.folder) ?? null),
-          order: tab.order,
-        });
-        if (!existing) applySyncedCustomization(tabId, customization);
+      if (ws) {
+        updateSyncedWorkspace(ws.id, look);
+        // A change that fails halfway stays a local edit, which the next run merges with the
+        // same version.
+        await fill(ws.id, record, local);
+        await deps.dataStore.flush?.();
+        return;
       }
-      const synced = asRecord(local)?.tabs ?? {};
-      for (const tabKey of Object.keys(synced)) {
-        const tab = localTabs.get(tabKey);
-        if (tab && !Object.hasOwn(record.tabs, tabKey)) await removeSyncedTab(tab.id);
+      // A new workspace appears only once its folders and tabs are in place, and a failure
+      // leaves nothing behind, so adding it can be tried again.
+      const workspaceId = crypto.randomUUID() as WorkspaceId;
+      try {
+        await fill(workspaceId, record, null);
+        createSyncedWorkspace(key, look, workspaceId);
+        await deps.dataStore.flush?.();
+      } catch (error) {
+        await discard(workspaceId);
+        throw error;
       }
-
-      const removed = new Set<FolderId>();
-      for (const [folderKey, folder] of localFolders)
-        if (!Object.hasOwn(record.folders, folderKey)) {
-          removeSyncedFolder(folder.id);
-          removed.add(folder.id);
-        }
-      // Tabs that don't sync, such as pages built into the browser, leave removed folders.
-      for (const tab of getTabsForWorkspace(workspaceId))
-        if (tab.folderId && removed.has(tab.folderId)) setTabFolderId(tab.id as TabId, null);
-      emitFoldersChanged();
-
-      await deps.dataStore.flush?.();
       // Adding a synced workspace shows it.
-      if (!ws) await switchToWorkspace(workspaceId);
+      await switchToWorkspace(workspaceId);
     },
   };
+
+  /** Remove a workspace's tabs and folders, and the workspace, after a failed add. */
+  async function discard(workspaceId: WorkspaceId) {
+    try {
+      for (const tab of getTabsForWorkspace(workspaceId)) await closeTab(tab.id);
+      for (const folder of getFoldersForWorkspace(workspaceId)) removeSyncedFolder(folder.id);
+      emitFoldersChanged();
+      removeWorkspace(workspaceId);
+      await deps.dataStore.flush?.();
+    } catch (error) {
+      logError("sync", "discard a partly added workspace")(error);
+    }
+  }
+
+  /** Make a workspace's folders and tabs match `record`; `local` is what it synced before. */
+  async function fill(workspaceId: WorkspaceId, record: WorkspaceRecord, local: JsonValue | null) {
+    // Folders first, so tabs can go into them.
+    const localFolders = new Map(
+      getFoldersForWorkspace(workspaceId).map((folder) => [getFolderSyncKey(folder.id), folder]),
+    );
+    const folderIds = new Map<string, FolderId>();
+    for (const folderKey of Object.keys(record.folders))
+      folderIds.set(
+        folderKey,
+        localFolders.get(folderKey)?.id ?? (crypto.randomUUID() as FolderId),
+      );
+    for (const [folderKey, folder] of Object.entries(record.folders))
+      applySyncedFolder(workspaceId, folderKey, folderIds.get(folderKey) as FolderId, {
+        name: folder.name,
+        parentFolderId: folder.parent === null ? null : (folderIds.get(folder.parent) ?? null),
+        order: folder.order,
+      });
+
+    // Any tab of the workspace, so a tab made temporary here becomes a saved tab again.
+    const localTabs = new Map<string, Tab>();
+    for (const tab of getTabsForWorkspace(workspaceId))
+      if (!tab.builtIn && !isPinned(tab.id)) localTabs.set(getTabSyncKey(tab.id), tab);
+    for (const [tabKey, tab] of Object.entries(record.tabs)) {
+      const existing = localTabs.get(tabKey);
+      const customization = {
+        title: tab.customTitle,
+        fixedAddressDisabled: tab.fixedAddressDisabled,
+      };
+      // An existing tab's address follows its customization, so that comes first.
+      if (existing) applySyncedCustomization(existing.id, customization);
+      const tabId = await applySyncedTab(workspaceId, tabKey, existing?.id, {
+        url: tab.url,
+        title: tab.title,
+        favicon: tab.favicon,
+        folderId: tab.folder === null ? null : (folderIds.get(tab.folder) ?? null),
+        order: tab.order,
+      });
+      if (!existing) applySyncedCustomization(tabId, customization);
+    }
+    const synced = asRecord(local)?.tabs ?? {};
+    for (const tabKey of Object.keys(synced)) {
+      const tab = localTabs.get(tabKey);
+      if (tab && !Object.hasOwn(record.tabs, tabKey)) await removeSyncedTab(tab.id);
+    }
+
+    const removed = new Set<FolderId>();
+    for (const [folderKey, folder] of localFolders)
+      if (!Object.hasOwn(record.folders, folderKey)) {
+        removeSyncedFolder(folder.id);
+        removed.add(folder.id);
+      }
+    // Tabs that don't sync, such as pages built into the browser, leave removed folders.
+    for (const tab of getTabsForWorkspace(workspaceId))
+      if (tab.folderId && removed.has(tab.folderId)) setTabFolderId(tab.id as TabId, null);
+    emitFoldersChanged();
+  }
+
+  return source;
 }

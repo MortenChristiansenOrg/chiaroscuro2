@@ -8,6 +8,10 @@ import { featureState } from "../../shared/feature-state";
 import { logError, logWarn } from "../../shared/log";
 import { TabScope } from "../../shared/tab-scope";
 import type { FolderId, TabId, WindowId, WorkspaceId } from "../../shared/types";
+import {
+  TAB_CUSTOMIZATION_CHANGED,
+  type TabCustomizationEvents,
+} from "../tab-customization/tab-customization.shared";
 import type {
   TAB_LOADING_CHANGED,
   TabLoadingChangedPayload,
@@ -42,7 +46,9 @@ import {
 } from "./tabs.shared";
 
 type AllCommands = TabsCommands;
-type AllEvents = TabsEvents & { [K in typeof TAB_LOADING_CHANGED]: TabLoadingChangedPayload };
+type AllEvents = TabsEvents & {
+  [K in typeof TAB_LOADING_CHANGED]: TabLoadingChangedPayload;
+} & Pick<TabCustomizationEvents, typeof TAB_CUSTOMIZATION_CHANGED>;
 
 const EPHEMERAL_TTL_MS = 8 * 60 * 60 * 1000; // 8 hours
 
@@ -328,6 +334,12 @@ export default defineFeature<Deps>({
         }),
       );
     }
+
+    // Letting a bookmarked tab's address follow browsing changes the address it is saved with.
+    events.on(TAB_CUSTOMIZATION_CHANGED, ({ tabId }) => {
+      const tab = tabs.get(tabId);
+      if (tab?.bookmarked) persistTab(tab);
+    });
 
     // Expose for getTabsForWorkspace, start(), and cross-feature accessors
     _state.init({ tabs, attachTabListeners, persistTab, deps, scheduleListChanged });
@@ -1012,4 +1024,9 @@ export async function removeSyncedTab(tabId: TabId): Promise<void> {
   persistTab(tab);
   deps.events.emit(TABS_UPDATED, { tab: tabSnapshot(tab) });
   scheduleListChanged();
+}
+
+/** Close a tab created for a synced workspace that couldn't be added. */
+export async function closeSyncedTab(tabId: TabId): Promise<void> {
+  await _state.get().deps.commands.send(TABS_CLOSE, { tabId });
 }

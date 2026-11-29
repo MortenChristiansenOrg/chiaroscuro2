@@ -352,6 +352,127 @@ describe("workspace sync source", () => {
         null,
       ),
     ).toThrow("isn't a web address");
+    expect(() =>
+      source.parse(
+        "ws",
+        {
+          ...valid,
+          folders: {},
+          tabs: {
+            t: {
+              url: "file:///etc/passwd",
+              title: "",
+              favicon: "",
+              folder: null,
+              order: 0,
+              customTitle: null,
+              fixedAddressDisabled: false,
+            },
+          },
+        },
+        null,
+      ),
+    ).toThrow("isn't a web address");
     expect(() => source.parse("ws", { ...valid, schemaVersion: 2 }, null)).toThrow("newer version");
+  });
+
+  it("shows a conflict instead of nesting two folders in each other", async () => {
+    const service = createFakeAppDataService();
+    const machineA = machine(service);
+    let a = await machineA.boot();
+    await a.commands.send("folders:create", {});
+    await a.commands.send("folders:create", {});
+    const [first, second] = getFoldersForWorkspace(a.workspace().id).map((f) => f.id);
+    await a.commands.send(WORKSPACES_SET_SYNCED, { workspaceId: a.workspace().id, synced: true });
+    await a.engine.run();
+    const { key } = remote(service);
+
+    const machineB = machine(service);
+    let b = await machineB.boot();
+    await b.engine.run();
+    await b.engine.add(NS, key);
+    const synced = () => getAllWorkspaces().find((ws) => ws.syncId === key) as Workspace;
+
+    a = await machineA.boot();
+    await a.commands.send("folders:reorder", {
+      folderId: first as FolderId,
+      parentFolderId: second as FolderId,
+    });
+    await a.engine.run();
+
+    b = await machineB.boot();
+    // B moves the second folder into the first, without having seen A's change.
+    const [bFirst, bSecond] = [...getFoldersForWorkspace(synced().id)].sort(
+      (x, y) => x.order - y.order,
+    );
+    await b.commands.send("folders:reorder", {
+      folderId: bSecond?.id as FolderId,
+      parentFolderId: bFirst?.id as FolderId,
+    });
+    await b.engine.run();
+    expect(b.engine.getIssues()).toMatchObject([{ kind: "conflict" }]);
+    const nested = getFoldersForWorkspace(synced().id).filter((f) => f.parentFolderId !== null);
+    expect(nested).toHaveLength(1);
+  });
+
+  it("adds nothing when a synced workspace can't be added completely", async () => {
+    const service = createFakeAppDataService();
+    const a = await machine(service).boot();
+    await a.bookmark("https://example.com/one");
+    await a.bookmark("https://example.com/two");
+    await a.commands.send(WORKSPACES_SET_SYNCED, { workspaceId: a.workspace().id, synced: true });
+    await a.engine.run();
+    const { key } = remote(service);
+
+    const b = await machine(service).boot();
+    await b.engine.run();
+    let created = 0;
+    vi.mocked(b.platform.createTab).mockImplementation(async () => {
+      if (++created === 2) throw new Error("No window found");
+      return crypto.randomUUID() as TabId;
+    });
+    await expect(b.engine.add(NS, key)).rejects.toThrow("No window found");
+    expect(getAllWorkspaces()).toHaveLength(1);
+    expect(getAllWorkspaces().flatMap((ws) => getTabsForWorkspace(ws.id))).toEqual([]);
+
+    vi.mocked(b.platform.createTab).mockImplementation(async () => crypto.randomUUID() as TabId);
+    await b.engine.add(NS, key);
+    expect(b.tabs()).toHaveLength(2);
+  });
+
+  it("keeps a tab's last synced address while its address can't sync", async () => {
+    const service = createFakeAppDataService();
+    const a = await machine(service).boot();
+    const tabId = await a.bookmark("https://example.com/start");
+    await a.commands.send("tab-customization:set-fixed-address-disabled", {
+      tabId,
+      disabled: true,
+    });
+    await a.commands.send(WORKSPACES_SET_SYNCED, { workspaceId: a.workspace().id, synced: true });
+    await a.engine.run();
+    const tab = getTab(tabId);
+    if (tab) tab.url = "about:blank";
+    expect(a.engine.hasLocalChanges()).toBe(false);
+    await a.engine.run();
+    expect(remote(service).value.tabs[tabId]).toMatchObject({ url: "https://example.com/start" });
+  });
+
+  it("doesn't give a saved address the title of another page shown in its tab", async () => {
+    const service = createFakeAppDataService();
+    const a = await machine(service).boot();
+    const tabId = await a.bookmark("https://example.com/saved");
+    const tab = getTab(tabId);
+    if (tab) {
+      tab.url = "https://example.com/elsewhere";
+      tab.title = "Elsewhere";
+      tab.favicon = "https://example.com/elsewhere.ico";
+    }
+    await a.commands.send(WORKSPACES_SET_SYNCED, { workspaceId: a.workspace().id, synced: true });
+    await a.engine.run();
+    expect(remote(service).value.tabs[tabId]).toMatchObject({
+      url: "https://example.com/saved",
+      title: "https://example.com/saved",
+      favicon: "",
+    });
   });
 });
