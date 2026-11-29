@@ -148,11 +148,17 @@ JSON documents with revisions. Sync is optional and off until a machine is conne
   valid workspace, such as two folders each moved into the other. Items added at the same
   place on two machines can share a position; each machine then keeps its own order for them
   until one is moved.
-- Applying another machine's version leaves pages loaded here alone: a changed address is used
-  when the tab next loads, except that a loaded tab whose address follows browsing goes to the
-  new address. A tab removed on another machine closes here if it hasn't loaded; a loaded page
+- Applying another machine's version leaves pages loaded here alone: an address the other
+  machine changed is used when the tab next loads, except that a loaded tab whose address
+  follows browsing goes to the new address. A tab whose address didn't change keeps its page. A tab removed on another machine closes here if it hasn't loaded; a loaded page
   stays as a temporary tab, so nothing in it is lost.
-- A synced workspace removed from the service stops syncing here and keeps its content.
+- A synced workspace removed from the service stops syncing here and keeps its content, once
+  that is saved.
+- If only part of a synced workspace's local data was lost (say its folders but not its tabs),
+  history is forgotten as for any lost data, and the next sync shows a conflict for that
+  workspace instead of removing anything; "Use the other machine's version" restores it.
+- Every collection file there is counts as saved before, so losing one later is noticed;
+  a collection whose rows can't all be loaded counts as lost too.
 - Each machine keeps its own ids for tabs and folders it created from another machine's
   version, and remembers the other machine's key for them (`syncId`). A tab moved to another
   workspace forgets it.

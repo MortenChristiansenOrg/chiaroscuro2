@@ -18,6 +18,7 @@ import {
   applySyncedTab,
   closeSyncedTab as closeTab,
   getSavedTabAddress,
+  getTabPageUrl,
   getTabSyncKey,
   getTabsForWorkspace,
   removeSyncedTab,
@@ -28,7 +29,7 @@ import {
   createSyncedWorkspace,
   getAllWorkspaces,
   removeSyncedWorkspace as removeWorkspace,
-  stopSyncingWorkspace,
+  setWorkspaceSyncId,
   switchToWorkspace,
   updateSyncedWorkspace,
 } from "../workspaces/workspaces.main";
@@ -155,22 +156,23 @@ function snapshot(ws: Workspace, previous: JsonValue | null): WorkspaceRecord {
     if (!isSyncableUrl(url) || url.length > 8192) {
       // An address that can't sync, such as about:blank in a tab that follows browsing, keeps
       // the last synced one, so the tab isn't read as removed elsewhere.
-      if (typeof last?.url !== "string") continue;
+      if (typeof last?.url !== "string" || !isSyncableUrl(last.url)) continue;
       url = last.url;
     }
     const same = last?.url === url;
     // The page shown may be another than the saved address; its title and icon aren't this one's.
-    const showing = tab.url === url;
+    const showing = (getTabPageUrl(tab.id) ?? tab.url) === url;
+    const placeholder = url.slice(0, 4096);
     const favicon = showing && tab.favicon.length <= MAX_FAVICON_LENGTH ? tab.favicon : "";
     const customization = getCustomization(tab.id);
     record.tabs[key] = {
       url,
       title:
-        same && typeof last.title === "string" && last.title !== url
+        same && typeof last.title === "string" && last.title !== placeholder
           ? last.title
           : showing
             ? tab.title.slice(0, 4096)
-            : url,
+            : placeholder,
       favicon: same && typeof last.favicon === "string" && last.favicon ? last.favicon : favicon,
       folder: (tab.folderId && folderKeys.get(tab.folderId)) ?? null,
       order: tab.order,
@@ -218,9 +220,16 @@ export function createWorkspaceSource(deps: { dataStore: DataStore }): SyncSourc
       const local = ws ? (snapshot(ws, expected) as JsonValue) : null;
       if (!jsonEqual(local, expected)) throw new LocalChangedError();
       if (value === null) {
-        // Removed from the service: this machine keeps the workspace as it is.
-        if (ws) stopSyncingWorkspace(ws.id);
-        await deps.dataStore.flush?.();
+        // Removed from the service: this machine keeps the workspace as it is. History moves
+        // on only once that is saved, so a restart can't upload it again.
+        if (!ws) return;
+        setWorkspaceSyncId(ws.id, undefined);
+        try {
+          await deps.dataStore.flush?.();
+        } catch (error) {
+          setWorkspaceSyncId(ws.id, key);
+          throw error;
+        }
         return;
       }
       const record = value as WorkspaceRecord;
@@ -238,6 +247,8 @@ export function createWorkspaceSource(deps: { dataStore: DataStore }): SyncSourc
       const workspaceId = crypto.randomUUID() as WorkspaceId;
       try {
         await fill(workspaceId, record, null);
+        // Folders and tabs are saved before the workspace that shows them.
+        await deps.dataStore.flush?.();
         createSyncedWorkspace(key, look, workspaceId);
         await deps.dataStore.flush?.();
       } catch (error) {
@@ -281,6 +292,9 @@ export function createWorkspaceSource(deps: { dataStore: DataStore }): SyncSourc
         order: folder.order,
       });
 
+    const syncedBefore = (asRecord(local)?.tabs ?? {}) as Partial<
+      Record<string, Partial<TabRecord>>
+    >;
     // Any tab of the workspace, so a tab made temporary here becomes a saved tab again.
     const localTabs = new Map<string, Tab>();
     for (const tab of getTabsForWorkspace(workspaceId))
@@ -299,11 +313,11 @@ export function createWorkspaceSource(deps: { dataStore: DataStore }): SyncSourc
         favicon: tab.favicon,
         folderId: tab.folder === null ? null : (folderIds.get(tab.folder) ?? null),
         order: tab.order,
+        addressChanged: syncedBefore[tabKey]?.url !== tab.url,
       });
       if (!existing) applySyncedCustomization(tabId, customization);
     }
-    const synced = asRecord(local)?.tabs ?? {};
-    for (const tabKey of Object.keys(synced)) {
+    for (const tabKey of Object.keys(syncedBefore)) {
       const tab = localTabs.get(tabKey);
       if (tab && !Object.hasOwn(record.tabs, tabKey)) await removeSyncedTab(tab.id);
     }

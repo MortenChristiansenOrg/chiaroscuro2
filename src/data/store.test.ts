@@ -285,4 +285,34 @@ describe("JsonDataStore", () => {
     ).toBe(true);
     await next.destroy();
   });
+
+  it("treats collection files saved before the manifest existed as known", async () => {
+    await store.setSetting("x", 1);
+    store.acknowledgeSettingsUnreadable();
+    await store.collection<TestDoc>("folders").insert({ id: "1", name: "A", value: 1 });
+    await store.destroy();
+    // A profile from before the manifest: the file exists, the manifest doesn't.
+    fs.rmSync(path.join(dataDir, "collections.manifest"));
+    let next = new JsonDataStore(dataDir);
+    await next.initialize();
+    await next.destroy();
+    fs.rmSync(path.join(dataDir, "folders.json"));
+    next = new JsonDataStore(dataDir);
+    await next.initialize();
+    next.collection("folders");
+    expect(next.settingsUnreadable()).toBe(true);
+    await next.destroy();
+  });
+
+  it("treats a collection with rows it can't load as lost, not as fewer documents", async () => {
+    await store.setSetting("x", 1);
+    store.acknowledgeSettingsUnreadable();
+    await store.destroy();
+    fs.writeFileSync(path.join(dataDir, "tabs.json"), JSON.stringify([{ id: "1" }, {}]));
+    const next = new JsonDataStore(dataDir);
+    await next.initialize();
+    expect(await next.collection("tabs").findMany({})).toEqual([]);
+    expect(next.settingsUnreadable()).toBe(true);
+    await next.destroy();
+  });
 });

@@ -56,6 +56,8 @@ export interface PersistedTab {
   folderId: string | null;
   /** The tab's key in its synced workspace, when it differs from its id. */
   syncId?: string;
+  /** The address the title and icon describe, when it differs from `url`. */
+  titleUrl?: string;
 }
 
 // ── Payload types ────────────────────────────────────────────────

@@ -26,7 +26,17 @@ class JsonCollection<T> extends MemoryCollection<T> {
     if (fs.existsSync(filePath)) {
       try {
         const data: unknown = JSON.parse(fs.readFileSync(filePath, "utf-8"));
-        if (!Array.isArray(data)) throw new Error("A collection must be a JSON array.");
+        if (
+          !Array.isArray(data) ||
+          !data.every(
+            (row) =>
+              typeof row === "object" &&
+              row !== null &&
+              typeof (row as { id?: unknown }).id === "string",
+          )
+        )
+          // A row that would be skipped reads as removed, so the whole file counts as lost.
+          throw new Error("A collection must be a JSON array of documents with ids.");
         this._loadDocs(data as T[]);
       } catch (error) {
         console.error(`Failed to read ${filePath}; starting empty:`, error);
@@ -141,13 +151,18 @@ export class JsonDataStore implements DataStore {
     this.settingsPath = path.join(dataDir, "settings.json");
   }
 
+  /** Known collections: those in the manifest, and any collection file there is now. */
   private readManifest() {
+    let listed: string[] = [];
     try {
       const text = fs.readFileSync(path.join(this.dataDir, COLLECTIONS_MANIFEST), "utf-8");
-      this.saved = new Set(text.split("\n").filter(Boolean));
+      listed = text.split("\n").filter(Boolean);
     } catch {
-      // None yet: collections saved before it existed are only known once saved again.
+      // None yet.
     }
+    this.saved = new Set(listed);
+    for (const file of fs.readdirSync(this.dataDir))
+      if (file.endsWith(".json") && file !== "settings.json") this.markSaved(file.slice(0, -5));
   }
 
   private markSaved(name: string) {

@@ -143,6 +143,10 @@ const unloadedTabs = new Set<TabId>();
 // A tab created from another machine's synced workspace keeps that machine's key for it, so
 // both machines name it alike. Other tabs use their own id.
 const syncIds = new Map<TabId, string>();
+
+// The address a tab's title and icon describe, when it isn't the tab's address: a fixed
+// bookmark restored after browsing elsewhere shows the last page's title until it loads.
+const titleUrls = new Map<TabId, string>();
 let stopQuitCancelled: (() => void) | undefined;
 
 /**
@@ -165,6 +169,7 @@ export default defineFeature<Deps>({
   register(deps) {
     fixedUrls.clear();
     syncIds.clear();
+    titleUrls.clear();
     const {
       commands,
       events,
@@ -200,6 +205,9 @@ export default defineFeature<Deps>({
       (persisted as PersistedTab).url = savedAddress(tab);
       const syncId = syncIds.get(tab.id);
       if (syncId) (persisted as PersistedTab).syncId = syncId;
+      const titleUrl = titleUrls.get(tab.id) ?? tab.url;
+      if (titleUrl !== (persisted as PersistedTab).url)
+        (persisted as PersistedTab).titleUrl = titleUrl;
       tabsCollection.upsert(persisted as PersistedTab).catch(logError("tabs", "persist tab"));
     }
 
@@ -458,6 +466,7 @@ export default defineFeature<Deps>({
       fixedUrls.delete(tabId);
       unloadedTabs.delete(tabId);
       syncIds.delete(tabId);
+      titleUrls.delete(tabId);
 
       let activatedTabId: TabId | null = null;
       // A tab shown to ask about it stays active if there was no page to go back to.
@@ -496,6 +505,13 @@ export default defineFeature<Deps>({
       // Load URL if this tab was restored lazily and hasn't loaded yet
       if (unloadedTabs.has(tabId)) {
         unloadedTabs.delete(tabId);
+        // The title and icon were another page's; this one provides its own as it loads.
+        const titleUrl = titleUrls.get(tabId);
+        if (titleUrl !== undefined && titleUrl !== tab.url) {
+          tab.title = tab.url;
+          tab.favicon = "";
+        }
+        titleUrls.delete(tabId);
         tab.loading = true;
         await platform.navigateTab(tabId, tab.url);
         events.emit("tab:loading-changed", { tabId, loading: true });
@@ -777,6 +793,7 @@ export default defineFeature<Deps>({
     fixedUrls.clear();
     unloadedTabs.clear();
     syncIds.clear();
+    titleUrls.clear();
     stopQuitCancelled?.();
     stopQuitCancelled = undefined;
   },
@@ -852,6 +869,7 @@ export async function start(deps: Deps): Promise<void> {
       }
       if (pt.bookmarked) fixedUrls.set(tabId, pt.url);
       if (pt.syncId) syncIds.set(tabId, pt.syncId);
+      if (pt.titleUrl) titleUrls.set(tabId, pt.titleUrl);
 
       // Track first tab in active workspace for activation
       if (tab.workspaceId === activeWsId && !firstTabInActiveWs) {
@@ -915,6 +933,12 @@ export function getTabSyncKey(tabId: TabId): string {
   return syncIds.get(tabId) ?? tabId;
 }
 
+/** The address of the page a tab's title and icon describe. */
+export function getTabPageUrl(tabId: TabId): string | undefined {
+  const tab = _state.initialized ? _state.get().tabs.get(tabId) : undefined;
+  return tab && (titleUrls.get(tabId) ?? tab.url);
+}
+
 /** The address a tab is saved with, as restored after a restart. */
 export function getSavedTabAddress(tabId: TabId): string | undefined {
   const tab = _state.initialized ? _state.get().tabs.get(tabId) : undefined;
@@ -927,6 +951,8 @@ export interface SyncedTab {
   favicon: string;
   folderId: FolderId | null;
   order: number;
+  /** False when only other properties changed, so a page that left its address stays. */
+  addressChanged: boolean;
 }
 
 /**
@@ -981,9 +1007,12 @@ export async function applySyncedTab(
   if (unloaded) {
     tab.title = synced.title;
     tab.favicon = synced.favicon;
+    titleUrls.delete(tab.id);
   }
   const followsBrowsing = deps.getCustomization(tab.id)?.fixedAddressDisabled ?? false;
-  if (followsBrowsing) {
+  if (!synced.addressChanged) {
+    // Keep the address, and the page shown.
+  } else if (followsBrowsing) {
     fixedUrls.set(tab.id, fixedUrls.get(tab.id) ?? synced.url);
     if (tab.url !== synced.url) {
       tab.url = synced.url;

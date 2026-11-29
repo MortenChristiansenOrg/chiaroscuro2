@@ -565,12 +565,13 @@ export function updateSyncedWorkspace(id: WorkspaceId, look: SyncedWorkspaceLook
   emitUpdated(ws);
 }
 
-/** Stop syncing a workspace that was removed from the sync service; its content stays. */
-export function stopSyncingWorkspace(id: WorkspaceId): void {
+/** Start or stop syncing a workspace under a given key, as sync applies a removal. */
+export function setWorkspaceSyncId(id: WorkspaceId, syncId: string | undefined): void {
   const { workspaces, save, emitUpdated } = _state.get();
   const ws = workspaces.get(id);
-  if (!ws?.syncId) return;
-  delete ws.syncId;
+  if (!ws || ws.syncId === syncId) return;
+  if (syncId) ws.syncId = syncId;
+  else delete ws.syncId;
   save(ws);
   emitUpdated(ws);
 }

@@ -817,4 +817,30 @@ describe("SyncEngine with items each machine chooses to sync", () => {
     expect(b.engine.getIssues()).toMatchObject([{ kind: "conflict" }]);
     expect(service.value(NS, "one")).toEqual({ name: "x", p: 1 });
   });
+
+  it("uploads nothing for an item that stopped syncing while others synced", async () => {
+    const service = createFakeAppDataService();
+    let race: (() => void) | undefined;
+    const racing = {
+      fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (init?.method === "PUT" && race) {
+          race();
+          race = undefined;
+        }
+        return service.fetch(input, init);
+      }) as typeof fetch,
+    };
+    const a = choosy(racing);
+    a.items.set("one", { name: "One" });
+    a.items.set("two", { name: "Two" });
+    a.tracked.add("one");
+    a.tracked.add("two");
+    await a.engine.run();
+    a.items.set("one", { name: "One changed" });
+    a.items.set("two", { name: "Two changed" });
+    race = () => a.tracked.delete("two");
+    await a.engine.run();
+    expect(service.value(NS, "one")).toEqual({ name: "One changed" });
+    expect(service.value(NS, "two")).toEqual({ name: "Two" });
+  });
 });

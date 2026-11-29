@@ -454,9 +454,9 @@ export class SyncEngine {
   ): Promise<void> {
     this.guard();
     const id = `${source.namespace}/${key}`;
-    // Stopped syncing here since the run started, as when retrying after another machine
-    // wrote first: its absence isn't a removal.
-    if (local === null && !this.tracks(source, key)) {
+    // Stopped syncing here since the run read it, as when retrying after another machine
+    // wrote first: neither its last version nor its absence syncs.
+    if (!this.tracks(source, key)) {
       this.forget(id);
       this.clear(id);
       return;
@@ -597,6 +597,8 @@ export class SyncEngine {
     // Recreated here since the run read it: removing it everywhere would be wrong. The next
     // run uploads it.
     if (value === null && this.read(source).has(key)) return;
+    // Stopped syncing here while earlier items synced.
+    if (!this.tracks(source, key)) return;
     try {
       this.guard();
       const entry =

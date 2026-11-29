@@ -475,4 +475,46 @@ describe("workspace sync source", () => {
       favicon: "",
     });
   });
+
+  it("leaves a page that left its synced address when another property changes", async () => {
+    const service = createFakeAppDataService();
+    const a = await machine(service).boot();
+    const tabId = await a.bookmark("https://example.com/start");
+    await a.commands.send("tab-customization:set-fixed-address-disabled", {
+      tabId,
+      disabled: true,
+    });
+    await a.commands.send(WORKSPACES_SET_SYNCED, { workspaceId: a.workspace().id, synced: true });
+    await a.engine.run();
+    const tab = getTab(tabId);
+    if (tab) tab.url = "about:blank";
+    const { key, value } = remote(service);
+    service.write(NS, key, { ...value, name: "Renamed" });
+    vi.mocked(a.platform.navigateTab).mockClear();
+    await a.engine.run();
+    expect(a.workspace().name).toBe("Renamed");
+    expect(a.platform.navigateTab).not.toHaveBeenCalled();
+    expect(getTab(tabId)?.url).toBe("about:blank");
+  });
+
+  it("knows after a restart which page a fixed bookmark's title belongs to", async () => {
+    const service = createFakeAppDataService();
+    const machineA = machine(service);
+    let a = await machineA.boot();
+    const tabId = await a.bookmark("https://example.com/saved");
+    const tab = getTab(tabId);
+    if (tab) {
+      tab.url = "https://example.com/elsewhere";
+      tab.title = "Elsewhere";
+    }
+    // Saved as it is now, then restarted with the tab not loaded.
+    await a.commands.send(TABS_REORDER, { tabId, targetBookmarked: true, position: "after" });
+    await a.commands.send("workspaces:create", { name: "Other", color: "red", icon: "O" });
+    a = await machineA.boot();
+    await a.commands.send(WORKSPACES_SET_SYNCED, { workspaceId: a.workspace().id, synced: true });
+    await a.engine.run();
+    expect(Object.values(remote(service).value.tabs)).toMatchObject([
+      { url: "https://example.com/saved", title: "https://example.com/saved" },
+    ]);
+  });
 });
