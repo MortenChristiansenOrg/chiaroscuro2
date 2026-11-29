@@ -479,6 +479,8 @@ export class SyncEngine {
       if (!jsonEqual(value, local)) await source.apply(key, value, local);
       // Only a saved version settles the conflict; otherwise it stays to be chosen again.
       await source.flush?.();
+      // Disconnected meanwhile: nothing more happens.
+      this.guard();
       // Stopped syncing here meanwhile: nothing uploads, and its history goes. Checked last
       // before uploading, with nothing to wait for in between.
       if (!this.tracks(source, key)) {
