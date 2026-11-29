@@ -16,7 +16,7 @@ import {
 const NS = "items";
 
 /** One installation: its own local items and sync state, sharing the service. */
-function machine(service: FakeAppDataService, apiKey = FAKE_APP_DATA_KEY) {
+function machine(service: Pick<FakeAppDataService, "fetch">, apiKey = FAKE_APP_DATA_KEY) {
   const items = new Map<string, JsonValue>();
   const source: SyncSource = {
     namespace: NS,
@@ -665,5 +665,339 @@ describe("SyncEngine", () => {
     expect(a.engine.getIssues()).toMatchObject([
       { kind: "conflict", message: "Still on this machine, but removed on another." },
     ]);
+  });
+});
+
+describe("SyncEngine with items each machine chooses to sync", () => {
+  /** A machine that syncs only the items in `tracked`, as with workspaces. */
+  function choosy(service: Pick<FakeAppDataService, "fetch">) {
+    const m = machine(service);
+    const tracked = new Set<string>();
+    const source = (m.engine as unknown as { sources: SyncSource[] }).sources[0] as SyncSource;
+    const read = source.read;
+    source.read = (previous) => new Map([...read(previous)].filter(([key]) => tracked.has(key)));
+    source.tracks = (key) => tracked.has(key);
+    const apply = source.apply;
+    // Applying an item this machine doesn't have yet starts syncing it.
+    source.apply = async (key, value, expected) => {
+      await apply(key, value, expected);
+      if (value !== null) tracked.add(key);
+    };
+    return { ...m, tracked };
+  }
+
+  it("lists items other machines sync without applying them, until added", async () => {
+    const service = createFakeAppDataService();
+    const a = choosy(service);
+    const b = choosy(service);
+    a.items.set("one", { name: "Work" });
+    a.items.set("local", { name: "Only here" });
+    a.tracked.add("one");
+    await a.engine.run();
+    expect(service.value(NS, "one")).toEqual({ name: "Work" });
+    expect(service.value(NS, "local")).toBeUndefined();
+
+    await b.engine.run();
+    expect(b.items.size).toBe(0);
+    expect(b.engine.getAvailable(NS)).toEqual([{ key: "one", value: { name: "Work" } }]);
+
+    await b.engine.add(NS, "one");
+    expect(b.items.get("one")).toEqual({ name: "Work" });
+    expect(b.engine.getAvailable(NS)).toEqual([]);
+    expect(b.engine.hasLocalChanges()).toBe(false);
+
+    b.items.set("one", { name: "Home" });
+    await b.engine.run();
+    await a.engine.run();
+    expect(a.items.get("one")).toEqual({ name: "Home" });
+  });
+
+  it("refuses to add an item that is already here or no longer on the service", async () => {
+    const service = createFakeAppDataService();
+    const a = choosy(service);
+    a.items.set("one", { name: "Work" });
+    a.tracked.add("one");
+    await a.engine.run();
+    await expect(a.engine.add(NS, "one")).rejects.toThrow("already on this machine");
+    await expect(a.engine.add(NS, "missing")).rejects.toThrow("no longer on the sync service");
+  });
+
+  it("stops syncing an item without removing it anywhere", async () => {
+    const service = createFakeAppDataService();
+    const a = choosy(service);
+    const b = choosy(service);
+    a.items.set("one", { name: "Work" });
+    a.tracked.add("one");
+    await a.engine.run();
+    await b.engine.run();
+    await b.engine.add(NS, "one");
+
+    b.tracked.delete("one");
+    expect(b.engine.hasLocalChanges()).toBe(false);
+    await b.engine.run();
+    expect(service.value(NS, "one")).toEqual({ name: "Work" });
+    expect(b.state.records[`${NS}/one`]).toBeUndefined();
+    // Offered again, and later changes elsewhere don't reach the copy kept here.
+    expect(b.engine.getAvailable(NS)).toEqual([{ key: "one", value: { name: "Work" } }]);
+    a.items.set("one", { name: "Changed" });
+    await a.engine.run();
+    await b.engine.run();
+    expect(b.items.get("one")).toEqual({ name: "Work" });
+  });
+
+  it("passes each item's last synced version to read", async () => {
+    const service = createFakeAppDataService();
+    const a = choosy(service);
+    const seen: (JsonValue | null)[] = [];
+    const source = (a.engine as unknown as { sources: SyncSource[] }).sources[0] as SyncSource;
+    const read = source.read;
+    source.read = (previous) => {
+      seen.push(previous?.("one") ?? null);
+      return read(previous);
+    };
+    a.items.set("one", { name: "Work" });
+    a.tracked.add("one");
+    await a.engine.run();
+    await a.engine.run();
+    expect(seen.at(0)).toBeNull();
+    expect(seen.at(-1)).toEqual({ name: "Work" });
+  });
+
+  it("doesn't remove an item that stopped syncing while retrying a write", async () => {
+    const service = createFakeAppDataService();
+    let race: (() => void) | undefined;
+    const racing = {
+      ...service,
+      fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (init?.method === "PUT" && race) {
+          race();
+          race = undefined;
+        }
+        return service.fetch(input, init);
+      }) as typeof fetch,
+    };
+    const a = choosy(racing);
+    a.items.set("one", { name: "Work" });
+    a.tracked.add("one");
+    await a.engine.run();
+    a.items.set("one", { name: "Mine" });
+    // Another machine writes first, and the user stops syncing it meanwhile.
+    race = () => {
+      service.write(NS, "one", { name: "Theirs" });
+      a.tracked.delete("one");
+    };
+    await a.engine.run();
+    expect(service.value(NS, "one")).toEqual({ name: "Theirs" });
+    expect(a.engine.getIssues()).toEqual([]);
+    expect(a.items.get("one")).toEqual({ name: "Mine" });
+    expect(a.state.records[`${NS}/one`]).toBeUndefined();
+  });
+
+  it("shows a conflict when two edits merge into a version that isn't valid", async () => {
+    const service = createFakeAppDataService();
+    const a = machine(service);
+    const b = machine(service);
+    for (const m of [a, b]) {
+      const source = (m.engine as unknown as { sources: SyncSource[] }).sources[0] as SyncSource;
+      const parse = source.parse;
+      source.parse = (key, value, previous) => {
+        const record = value as { p?: number; q?: number };
+        if (record.p && record.q) throw new Error("p and q can't both be set.");
+        return parse(key, value, previous);
+      };
+    }
+    a.items.set("one", { name: "x" });
+    await a.engine.run();
+    await b.engine.run();
+    a.items.set("one", { name: "x", p: 1 });
+    b.items.set("one", { name: "x", q: 1 });
+    await a.engine.run();
+    await b.engine.run();
+    expect(b.items.get("one")).toEqual({ name: "x", q: 1 });
+    expect(b.engine.getIssues()).toMatchObject([{ kind: "conflict" }]);
+    expect(service.value(NS, "one")).toEqual({ name: "x", p: 1 });
+  });
+
+  it("uploads nothing for an item that stopped syncing while others synced", async () => {
+    const service = createFakeAppDataService();
+    let race: (() => void) | undefined;
+    const racing = {
+      fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (init?.method === "PUT" && race) {
+          race();
+          race = undefined;
+        }
+        return service.fetch(input, init);
+      }) as typeof fetch,
+    };
+    const a = choosy(racing);
+    a.items.set("one", { name: "One" });
+    a.items.set("two", { name: "Two" });
+    a.tracked.add("one");
+    a.tracked.add("two");
+    await a.engine.run();
+    a.items.set("one", { name: "One changed" });
+    a.items.set("two", { name: "Two changed" });
+    race = () => a.tracked.delete("two");
+    await a.engine.run();
+    expect(service.value(NS, "one")).toEqual({ name: "One changed" });
+    expect(service.value(NS, "two")).toEqual({ name: "Two" });
+  });
+
+  it("keeps what only the other side changed when a conflict is settled", async () => {
+    const service = createFakeAppDataService();
+    const a = machine(service);
+    const b = machine(service);
+    a.items.set("one", { name: "x", note: "", color: "red" });
+    await a.engine.run();
+    await b.engine.run();
+    a.items.set("one", { name: "A", note: "from A", color: "red" });
+    b.items.set("one", { name: "B", note: "", color: "blue" });
+    await a.engine.run();
+    await b.engine.run();
+    await b.engine.resolve(`${NS}/one`, "other-machine", version(b));
+    // The other machine's name wins; this machine's color, which nobody else changed, stays.
+    expect(b.items.get("one")).toEqual({ name: "A", note: "from A", color: "blue" });
+    expect(service.value(NS, "one")).toEqual({ name: "A", note: "from A", color: "blue" });
+    await a.engine.run();
+    expect(a.items.get("one")).toEqual({ name: "A", note: "from A", color: "blue" });
+  });
+
+  it("counts an item as synced only once the source saved it", async () => {
+    const service = createFakeAppDataService();
+    const a = machine(service);
+    const b = machine(service);
+    a.items.set("one", { name: "x" });
+    await a.engine.run();
+    const source = (b.engine as unknown as { sources: SyncSource[] }).sources[0] as SyncSource;
+    let full = true;
+    source.flush = async () => {
+      if (full) throw new Error("ENOSPC: no space left on device");
+    };
+    // Already the same here, as after an apply whose save failed.
+    b.items.set("one", { name: "x" });
+    await b.engine.run();
+    expect(b.state.records[`${NS}/one`]).toBeUndefined();
+    expect(b.engine.getIssues()).toMatchObject([{ kind: "not-applied" }]);
+    full = false;
+    await b.engine.run();
+    expect(b.state.records[`${NS}/one`]).toMatchObject({ base: { name: "x" } });
+  });
+
+  it("doesn't ask for another run while an item stays as the last run saw it", async () => {
+    const service = createFakeAppDataService();
+    const a = machine(service);
+    const b = machine(service);
+    a.items.set("one", { name: "x" });
+    await a.engine.run();
+    await b.engine.run();
+    a.items.set("one", { name: "A" });
+    b.items.set("one", { name: "B" });
+    await a.engine.run();
+    await b.engine.run();
+    expect(b.engine.getIssues()).toMatchObject([{ kind: "conflict" }]);
+    expect(b.engine.hasLocalChanges()).toBe(false);
+    b.items.set("one", { name: "B2" });
+    expect(b.engine.hasLocalChanges()).toBe(true);
+  });
+
+  it("uploads nothing after a conflict choice if the item stopped syncing meanwhile", async () => {
+    const service = createFakeAppDataService();
+    const a = choosy(service);
+    const b = choosy(service);
+    a.items.set("one", { name: "x", color: "red" });
+    a.tracked.add("one");
+    await a.engine.run();
+    await b.engine.run();
+    await b.engine.add(NS, "one");
+    a.items.set("one", { name: "A", color: "red" });
+    b.items.set("one", { name: "B", color: "blue" });
+    await a.engine.run();
+    await b.engine.run();
+    const source = (b.engine as unknown as { sources: SyncSource[] }).sources[0] as SyncSource;
+    const apply = source.apply;
+    source.apply = async (key, value, expected) => {
+      await apply(key, value, expected);
+      b.tracked.delete(key);
+    };
+    await b.engine.resolve(`${NS}/one`, "other-machine", version(b));
+    expect(service.value(NS, "one")).toEqual({ name: "A", color: "red" });
+    expect(b.state.records[`${NS}/one`]).toBeUndefined();
+  });
+
+  it("uploads a local change only once the source saved it", async () => {
+    const service = createFakeAppDataService();
+    const a = machine(service);
+    const source = (a.engine as unknown as { sources: SyncSource[] }).sources[0] as SyncSource;
+    source.flush = async () => {
+      throw new Error("ENOSPC: no space left on device");
+    };
+    a.items.set("one", { name: "x" });
+    await a.engine.run();
+    expect(service.value(NS, "one")).toBeUndefined();
+    expect(a.engine.getIssues()).toMatchObject([{ kind: "not-uploaded" }]);
+  });
+
+  it("keeps a conflict open when this machine's version can't be saved", async () => {
+    const service = createFakeAppDataService();
+    const a = machine(service);
+    const b = machine(service);
+    a.items.set("one", { name: "x" });
+    await a.engine.run();
+    await b.engine.run();
+    a.items.set("one", { name: "A" });
+    b.items.set("one", { name: "B" });
+    await a.engine.run();
+    await b.engine.run();
+    const source = (b.engine as unknown as { sources: SyncSource[] }).sources[0] as SyncSource;
+    source.flush = async () => {
+      throw new Error("ENOSPC: no space left on device");
+    };
+    await expect(b.engine.resolve(`${NS}/one`, "this-machine", version(b))).rejects.toThrow(
+      "ENOSPC",
+    );
+    expect(service.value(NS, "one")).toEqual({ name: "A" });
+    expect(b.engine.getIssues()).toMatchObject([{ kind: "conflict" }]);
+  });
+
+  it("uploads no conflict choice for an item that stopped syncing while saving", async () => {
+    const service = createFakeAppDataService();
+    const a = choosy(service);
+    const b = choosy(service);
+    a.items.set("one", { name: "x" });
+    a.tracked.add("one");
+    await a.engine.run();
+    await b.engine.run();
+    await b.engine.add(NS, "one");
+    a.items.set("one", { name: "A" });
+    b.items.set("one", { name: "B" });
+    await a.engine.run();
+    await b.engine.run();
+    const source = (b.engine as unknown as { sources: SyncSource[] }).sources[0] as SyncSource;
+    source.flush = async () => {
+      b.tracked.delete("one");
+    };
+    await b.engine.resolve(`${NS}/one`, "this-machine", version(b));
+    expect(service.value(NS, "one")).toEqual({ name: "A" });
+    expect(b.state.records[`${NS}/one`]).toBeUndefined();
+  });
+
+  it("uploads no conflict choice after disconnecting while saving", async () => {
+    const service = createFakeAppDataService();
+    const a = machine(service);
+    const b = machine(service);
+    a.items.set("one", { name: "x" });
+    await a.engine.run();
+    await b.engine.run();
+    a.items.set("one", { name: "A" });
+    b.items.set("one", { name: "B" });
+    await a.engine.run();
+    await b.engine.run();
+    const source = (b.engine as unknown as { sources: SyncSource[] }).sources[0] as SyncSource;
+    source.flush = async () => b.engine.stop();
+    await expect(b.engine.resolve(`${NS}/one`, "this-machine", version(b))).rejects.toThrow(
+      "disconnected",
+    );
+    expect(service.value(NS, "one")).toEqual({ name: "A" });
   });
 });

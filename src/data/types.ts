@@ -13,10 +13,16 @@ export interface DataStore {
   setSettings(values: Record<string, unknown>, options?: { durable?: boolean }): Promise<void>;
   /**
    * True when saved settings may have been lost: they were missing at startup, or existed but
-   * couldn't be read (remembered across restarts), until `acknowledgeSettingsUnreadable`.
+   * couldn't be read, or a collection saved before was missing or unreadable (remembered
+   * across restarts), until `acknowledgeSettingsUnreadable`.
    */
   settingsUnreadable?(): boolean;
   acknowledgeSettingsUnreadable?(): void;
+  /** Record that saved data couldn't be restored, as `settingsUnreadable` reports. */
+  reportLoss?(): void;
+
+  /** Write pending collection changes to disk now; throws when one can't be written. */
+  flush?(): Promise<void>;
 
   // Lifecycle
   initialize(): Promise<void>;

@@ -40,6 +40,15 @@ See also: `TabsFeature.specs.md` for details on the tab list UI (persistent vs e
   - folder boundaries,
   - which tab is marked active.
 
+### Synced workspaces
+
+- With sync connected (Settings → Sync), a workspace can be marked as synced, and a workspace
+  another machine syncs can be added. Stopping syncing keeps the workspace's content. See
+  `SyncFeature.specs.md` for what syncs and how.
+- A synced workspace's tooltip says "Synced" after its name.
+- Deleting a synced workspace deletes it on this machine only; the service and other machines
+  keep it.
+
 ### Move tab between workspaces
 
 - You can move the current (non-pinned) tab to another workspace via a keyboard shortcut.
@@ -75,6 +84,13 @@ See also: `TabsFeature.specs.md` for details on the tab list UI (persistent vs e
 - Open the workspace editor in "Edit" mode.
 - Choose Delete and confirm.
 - If you deleted the currently active workspace, the app activates another remaining workspace.
+
+### Sync a workspace
+
+- Right-click a workspace and select "Sync workspace" (shown while sync is connected).
+- Right-click a synced workspace and select "Stop syncing workspace" to disconnect it.
+- Right-click the switcher and choose a workspace under "Add synced workspace" to add one
+  another machine syncs; it becomes the active workspace.
 
 ### Move the current tab to another workspace
 
@@ -112,6 +128,7 @@ In the Sidebar workspace switcher:
 - **Create workspace**: Click the "add workspace" button, fill the form, then click Create.
 - **Edit workspace**: Click the "edit workspace" button, update fields, then click Update.
 - **Delete workspace**: In edit mode, click Delete and confirm (only available when there is more than one workspace).
+- **Context menu**: Right-click a workspace for Edit workspace, Sync workspace / Stop syncing workspace, Add workspace and Add synced workspace; right-click the empty area for Add workspace and Add synced workspace. The sync entries follow the rules in "Synced workspaces".
 
 ## Commands & Events
 
@@ -123,6 +140,7 @@ In the Sidebar workspace switcher:
 - `workspaces:delete` — Delete a workspace. Payload: `{ workspaceId: string }`.
 - `workspaces:move-tab` — Move the current tab to a workspace. Payload: `{ targetWorkspaceId: string; tabId?: string }`. Omit `tabId` to move the active tab; the destination workspace and moved tab become active.
 - `workspaces:restore-tab` — Restore the current tab to its original address.
+- `workspaces:set-synced` — Start or stop syncing a workspace. Payload: `{ workspaceId: string, synced: boolean }`. Starting gives it a new sync id; stopping keeps its content.
 
 ### Events
 

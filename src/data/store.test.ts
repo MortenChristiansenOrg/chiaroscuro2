@@ -255,4 +255,132 @@ describe("JsonDataStore", () => {
     write.mockRestore();
     expect(await store.getSetting("kept")).toBe(1);
   });
+
+  it("reports a collection saved before that is missing or unreadable as possibly lost", async () => {
+    // Settings exist, so a fresh start isn't itself a loss.
+    await store.setSetting("x", 1);
+    store.acknowledgeSettingsUnreadable();
+    await store.collection<TestDoc>("tabs").insert({ id: "1", name: "A", value: 1 });
+    await store.collection<TestDoc>("folders").insert({ id: "1", name: "A", value: 1 });
+    await store.destroy();
+
+    fs.rmSync(path.join(dataDir, "tabs.json"));
+    let next = new JsonDataStore(dataDir);
+    await next.initialize();
+    next.collection("never-saved");
+    expect(next.settingsUnreadable()).toBe(false);
+    next.collection("tabs");
+    expect(next.settingsUnreadable()).toBe(true);
+    next.acknowledgeSettingsUnreadable();
+    await next.destroy();
+
+    fs.writeFileSync(path.join(dataDir, "folders.json"), "{ not json");
+    next = new JsonDataStore(dataDir);
+    await next.initialize();
+    expect(await next.collection<TestDoc>("folders").findMany({})).toEqual([]);
+    expect(next.settingsUnreadable()).toBe(true);
+    // The unreadable file is kept for recovery.
+    expect(
+      fs.readdirSync(dataDir).some((name) => name.startsWith("folders.json.unreadable-")),
+    ).toBe(true);
+    await next.destroy();
+  });
+
+  it("treats collection files saved before the manifest existed as known", async () => {
+    await store.setSetting("x", 1);
+    store.acknowledgeSettingsUnreadable();
+    await store.collection<TestDoc>("folders").insert({ id: "1", name: "A", value: 1 });
+    await store.destroy();
+    // A profile from before the manifest: the file exists, the manifest doesn't.
+    fs.rmSync(path.join(dataDir, "collections.manifest"));
+    let next = new JsonDataStore(dataDir);
+    await next.initialize();
+    await next.destroy();
+    fs.rmSync(path.join(dataDir, "folders.json"));
+    next = new JsonDataStore(dataDir);
+    await next.initialize();
+    next.collection("folders");
+    expect(next.settingsUnreadable()).toBe(true);
+    await next.destroy();
+  });
+
+  it("treats a collection with rows it can't load as lost, not as fewer documents", async () => {
+    await store.setSetting("x", 1);
+    store.acknowledgeSettingsUnreadable();
+    await store.destroy();
+    fs.writeFileSync(path.join(dataDir, "tabs.json"), JSON.stringify([{ id: "1" }, {}]));
+    const next = new JsonDataStore(dataDir);
+    await next.initialize();
+    expect(await next.collection("tabs").findMany({})).toEqual([]);
+    expect(next.settingsUnreadable()).toBe(true);
+    await next.destroy();
+  });
+
+  it("treats empty or repeated ids in a collection as lost data", async () => {
+    await store.setSetting("x", 1);
+    store.acknowledgeSettingsUnreadable();
+    await store.destroy();
+    for (const rows of [[{ id: "" }], [{ id: "1" }, { id: "1" }]]) {
+      fs.writeFileSync(path.join(dataDir, "tabs.json"), JSON.stringify(rows));
+      const next = new JsonDataStore(dataDir);
+      await next.initialize();
+      next.collection("tabs");
+      expect(next.settingsUnreadable()).toBe(true);
+      next.acknowledgeSettingsUnreadable();
+      await next.destroy();
+    }
+  });
+
+  it("saves nothing over an unreadable collection until it is kept aside", async () => {
+    await store.destroy();
+    const file = path.join(dataDir, "tabs.json");
+    fs.writeFileSync(file, "{ not json");
+    const rename = fs.renameSync;
+    const held = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      if (from === file) throw Object.assign(new Error("EIO: i/o error"), { code: "EIO" });
+      return rename(from, to);
+    });
+    const next = new JsonDataStore(dataDir);
+    await next.initialize();
+    await next.collection<TestDoc>("tabs").insert({ id: "1", name: "A", value: 1 });
+    await expect(next.flush()).rejects.toThrow("unreadable copy");
+    expect(fs.readFileSync(file, "utf8")).toBe("{ not json");
+    held.mockRestore();
+    await next.flush();
+    expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual([{ id: "1", name: "A", value: 1 }]);
+    expect(fs.readdirSync(dataDir).some((name) => name.startsWith("tabs.json.unreadable-"))).toBe(
+      true,
+    );
+    await next.destroy();
+  });
+
+  it("writes the collection manifest again until it is saved", async () => {
+    const manifest = path.join(dataDir, "collections.manifest");
+    fs.rmSync(manifest, { force: true });
+    fs.mkdirSync(manifest);
+    await store.collection<TestDoc>("tabs").insert({ id: "1", name: "A", value: 1 });
+    await expect(store.flush()).rejects.toThrow();
+    fs.rmdirSync(manifest);
+    await store.flush();
+    expect(fs.readFileSync(manifest, "utf8").split("\n")).toContain("tabs");
+  });
+
+  it("waits for the disk only when a save must be durable", async () => {
+    const col = store.collection<TestDoc>("items");
+    // Saved once, so the list of saved collections is already written.
+    await col.insert({ id: "0", name: "A", value: 0 });
+    await store.flush();
+    const sync = vi.spyOn(fs, "fsyncSync");
+    await col.insert({ id: "1", name: "A", value: 1 });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(JSON.parse(fs.readFileSync(path.join(dataDir, "items.json"), "utf8"))).toHaveLength(2);
+    expect(sync).not.toHaveBeenCalled();
+    await store.flush();
+    // The file, and on Linux and macOS its folder.
+    const durable = process.platform === "win32" ? 1 : 2;
+    expect(sync).toHaveBeenCalledTimes(durable);
+    await store.flush();
+    expect(sync).toHaveBeenCalledTimes(durable);
+    sync.mockRestore();
+  });
 });

@@ -13,6 +13,13 @@ import {
   DOMAIN_SCRIPTS_CHANGED,
   type DomainScriptsEvents,
 } from "../domain-scripts/domain-scripts.shared";
+import { FOLDERS_CHANGED, type FoldersEvents } from "../folders/folders.shared";
+import {
+  TAB_CUSTOMIZATION_CHANGED,
+  type TabCustomizationEvents,
+} from "../tab-customization/tab-customization.shared";
+import { TABS_LIST_CHANGED, TABS_UPDATED, type TabsEvents } from "../tabs/tabs.shared";
+import { WORKSPACES_LIST_CHANGED, type WorkspacesEvents } from "../workspaces/workspaces.shared";
 import {
   AppDataError,
   createAppDataClient,
@@ -25,14 +32,20 @@ import {
   SYNC_CHANGED,
   type SyncCommands,
   type SyncEvents,
+  type SyncedWorkspace,
   type SyncState,
+  WORKSPACES_NAMESPACE,
 } from "./sync.shared";
 import { SyncEngine, type SyncSource } from "./sync-engine.main";
 import { createSyncFiles } from "./sync-files.main";
 
 type AllEvents = SyncEvents &
   Pick<DomainCssEvents, typeof DOMAIN_CSS_CHANGED | typeof DOMAIN_NAVIGATION_CHANGED> &
-  Pick<DomainScriptsEvents, typeof DOMAIN_SCRIPTS_CHANGED>;
+  Pick<DomainScriptsEvents, typeof DOMAIN_SCRIPTS_CHANGED> &
+  Pick<FoldersEvents, typeof FOLDERS_CHANGED> &
+  Pick<TabCustomizationEvents, typeof TAB_CUSTOMIZATION_CHANGED> &
+  Pick<TabsEvents, typeof TABS_LIST_CHANGED | typeof TABS_UPDATED> &
+  Pick<WorkspacesEvents, typeof WORKSPACES_LIST_CHANGED>;
 
 export interface SyncDeps {
   commands: CommandBus<SyncCommands>;
@@ -121,7 +134,17 @@ export default defineFeature<SyncDeps, void>({
         ...state,
         readOnly: engine?.readOnly ?? false,
         issues: engine?.getIssues() ?? [],
+        workspaces: availableWorkspaces(),
       });
+    }
+
+    function availableWorkspaces(): SyncedWorkspace[] {
+      return (engine?.getAvailable(WORKSPACES_NAMESPACE) ?? [])
+        .map(({ key, value }) => {
+          const { name, icon, color } = value as Omit<SyncedWorkspace, "id">;
+          return { id: key, name, icon, color };
+        })
+        .sort((a, b) => a.name.localeCompare(b.name));
     }
 
     /** Tell every window, but only when what Settings shows changed. */
@@ -268,7 +291,17 @@ export default defineFeature<SyncDeps, void>({
     }
 
     // Local edits sync shortly after they happen; other machines' edits arrive with polling.
-    for (const name of [DOMAIN_CSS_CHANGED, DOMAIN_NAVIGATION_CHANGED, DOMAIN_SCRIPTS_CHANGED])
+    for (const name of [
+      DOMAIN_CSS_CHANGED,
+      DOMAIN_NAVIGATION_CHANGED,
+      DOMAIN_SCRIPTS_CHANGED,
+      // Synced workspaces: their tabs, folders, tab customizations and the workspaces synced.
+      FOLDERS_CHANGED,
+      TAB_CUSTOMIZATION_CHANGED,
+      TABS_LIST_CHANGED,
+      TABS_UPDATED,
+      WORKSPACES_LIST_CHANGED,
+    ] as const)
       subscriptions.push(events.on(name, syncSoon));
 
     commands.handle("sync:get-state", async () => snapshot());
@@ -351,6 +384,20 @@ export default defineFeature<SyncDeps, void>({
       if (!engine) throw new Error("Connect to the sync service first.");
       await sync(true);
     });
+
+    commands.handle("sync:add-workspace", ({ id }) =>
+      enqueue(async () => {
+        const current = engine;
+        if (!current) throw new Error("Connect to the sync service first.");
+        try {
+          await current.add(WORKSPACES_NAMESPACE, id);
+        } catch (error) {
+          throw new Error(describeSyncError(error));
+        } finally {
+          publish();
+        }
+      }),
+    );
 
     commands.handle("sync:resolve", ({ id, keep, version }) =>
       enqueue(async () => {

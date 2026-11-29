@@ -6,6 +6,7 @@ import {
   WORKSPACES_DELETE,
   WORKSPACES_MOVE_TAB,
   WORKSPACES_RESTORE_TAB,
+  WORKSPACES_SET_SYNCED,
   WORKSPACES_SWITCH,
   WORKSPACES_UPDATE,
 } from "./workspaces.shared";
@@ -26,6 +27,8 @@ export const WorkspaceSchema = z.strictObject({
   icon: z.string(),
   privacyMode: z.boolean(),
   activeTabId: z.union([TabIdSchema, z.null()]),
+  /** The workspace's key on the sync service while it syncs. */
+  syncId: z.string().optional(),
 });
 
 export const WorkspacesUpdatePayloadSchema = z.strictObject({
@@ -39,6 +42,11 @@ export const WorkspacesUpdatePayloadSchema = z.strictObject({
 });
 
 export const WorkspacesDeletePayloadSchema = z.strictObject({ workspaceId: WorkspaceIdSchema });
+
+export const WorkspacesSetSyncedPayloadSchema = z.strictObject({
+  workspaceId: WorkspaceIdSchema,
+  synced: z.boolean(),
+});
 
 export const WorkspacesMoveTabPayloadSchema = z.strictObject({
   targetWorkspaceId: WorkspaceIdSchema,
@@ -65,6 +73,15 @@ export const commandContracts = {
     description: "Delete a workspace.",
     examples: [{ workspaceId: "workspace-example" }],
     sideEffects: ["Removes workspace metadata and reorganizes its tabs"],
+  }),
+  [WORKSPACES_SET_SYNCED]: defineCommand(WorkspacesSetSyncedPayloadSchema, z.undefined(), {
+    description:
+      "Start or stop syncing a workspace's tabs and folders. Stopping keeps its content here.",
+    examples: [{ workspaceId: "workspace-example", synced: true }],
+    sideEffects: [
+      "Writes workspace metadata",
+      "Starting uploads the workspace to the sync service with the next sync",
+    ],
   }),
   [WORKSPACES_MOVE_TAB]: defineCommand(WorkspacesMoveTabPayloadSchema, z.undefined(), {
     description: "Move the specified or active tab into a workspace and activate it there.",

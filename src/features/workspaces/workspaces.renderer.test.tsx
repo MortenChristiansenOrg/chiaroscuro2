@@ -2,6 +2,8 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkspaceId } from "../../shared/types";
 import { makeWorkspace } from "../../test-utils";
+import { DISCONNECTED_SYNC_STATE } from "../sync/sync.shared";
+import { useSyncStore } from "../sync/sync.store";
 import {
   WORKSPACE_COLORS,
   WorkspaceBubble,
@@ -22,7 +24,9 @@ vi.mock("../../shared/fa-icon-search.generated", () => ({
 const mockSendCommand = vi.fn(() => Promise.resolve());
 
 beforeEach(() => {
-  mockSendCommand.mockClear();
+  mockSendCommand.mockReset();
+  mockSendCommand.mockImplementation(() => Promise.resolve());
+  useSyncStore.setState({ state: DISCONNECTED_SYNC_STATE, loaded: true });
   Object.defineProperty(window, "chiaroscuro", {
     value: { ...window.chiaroscuro, sendCommand: mockSendCommand },
     writable: true,
@@ -311,5 +315,151 @@ describe("WorkspaceSwitcher", () => {
         items: [expect.objectContaining({ label: "Add workspace", icon: "plus" })],
       }),
     );
+  });
+
+  describe("with sync connected", () => {
+    const home = { id: "sync-home", name: "Home", icon: "H", color: "red" };
+    beforeEach(() => {
+      useSyncStore.setState({
+        state: { ...DISCONNECTED_SYNC_STATE, connected: true, workspaces: [home] },
+        loaded: true,
+      });
+    });
+
+    function showMenu(workspace = makeWorkspace({ id: "ws-1" as WorkspaceId, name: "Work" })) {
+      render(
+        <WorkspaceSwitcher
+          workspaces={[workspace]}
+          activeWorkspaceId={workspace.id}
+          editorMode="none"
+          onEditorModeChange={vi.fn()}
+        />,
+      );
+      fireEvent.contextMenu(screen.getByRole("button", { name: workspace.name }));
+    }
+
+    /** Choose the menu entry at `index`, counting submenu entries in place. */
+    function choose(index: number) {
+      mockSendCommand.mockImplementation(((name: string) =>
+        Promise.resolve(name === "context-menu:show" ? index : undefined)) as never);
+    }
+
+    it("offers syncing a workspace and adding synced workspaces", () => {
+      showMenu();
+      expect(mockSendCommand).toHaveBeenCalledWith(
+        "context-menu:show",
+        expect.objectContaining({
+          items: [
+            expect.objectContaining({ label: "Edit workspace" }),
+            expect.objectContaining({ label: "Sync workspace" }),
+            expect.objectContaining({ label: "Add workspace" }),
+            expect.objectContaining({
+              label: "Add synced workspace",
+              disabled: false,
+              submenu: [{ label: "Home" }],
+            }),
+          ],
+        }),
+      );
+    });
+
+    it("starts syncing the right-clicked workspace", async () => {
+      choose(1);
+      showMenu();
+      await vi.waitFor(() =>
+        expect(mockSendCommand).toHaveBeenCalledWith("workspaces:set-synced", {
+          workspaceId: "ws-1",
+          synced: true,
+        }),
+      );
+    });
+
+    it("adds the chosen synced workspace", async () => {
+      choose(3);
+      showMenu();
+      await vi.waitFor(() =>
+        expect(mockSendCommand).toHaveBeenCalledWith("sync:add-workspace", { id: "sync-home" }),
+      );
+    });
+
+    it("says so when a synced workspace can't be added", async () => {
+      const alert = vi.spyOn(window, "alert").mockImplementation(() => {});
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      mockSendCommand.mockImplementation(((name: string) =>
+        name === "context-menu:show"
+          ? Promise.resolve(3)
+          : name === "sync:add-workspace"
+            ? Promise.reject(
+                new Error(
+                  "Error invoking remote method 'command': Error: It's no longer on the sync service.",
+                ),
+              )
+            : Promise.resolve()) as never);
+      showMenu();
+      await vi.waitFor(() =>
+        expect(alert).toHaveBeenCalledWith(
+          "Couldn't add the workspace “Home”. It's no longer on the sync service.",
+        ),
+      );
+    });
+
+    it("stops syncing a synced workspace", async () => {
+      choose(1);
+      showMenu(makeWorkspace({ id: "ws-1" as WorkspaceId, name: "Work", syncId: "sync-work" }));
+      await vi.waitFor(() =>
+        expect(mockSendCommand).toHaveBeenCalledWith("workspaces:set-synced", {
+          workspaceId: "ws-1",
+          synced: false,
+        }),
+      );
+    });
+
+    it("disables adding when every synced workspace is here", () => {
+      useSyncStore.setState({
+        state: { ...DISCONNECTED_SYNC_STATE, connected: true, workspaces: [] },
+        loaded: true,
+      });
+      render(
+        <WorkspaceSwitcher
+          workspaces={[]}
+          activeWorkspaceId={null}
+          editorMode="none"
+          onEditorModeChange={vi.fn()}
+        />,
+      );
+      fireEvent.contextMenu(screen.getByTestId("workspace-switcher"));
+      expect(mockSendCommand).toHaveBeenCalledWith(
+        "context-menu:show",
+        expect.objectContaining({
+          items: [
+            expect.objectContaining({ label: "Add workspace" }),
+            expect.objectContaining({ label: "Add synced workspace", disabled: true, submenu: [] }),
+          ],
+        }),
+      );
+    });
+  });
+
+  it("offers stopping sync, but not starting it, while sync is disconnected", () => {
+    render(
+      <WorkspaceSwitcher
+        workspaces={[
+          makeWorkspace({ id: "ws-1" as WorkspaceId, name: "Work", syncId: "sync-work" }),
+          makeWorkspace({ id: "ws-2" as WorkspaceId, name: "Play" }),
+        ]}
+        activeWorkspaceId={"ws-1" as WorkspaceId}
+        editorMode="none"
+        onEditorModeChange={vi.fn()}
+      />,
+    );
+    fireEvent.contextMenu(screen.getByRole("button", { name: "Work" }));
+    fireEvent.contextMenu(screen.getByRole("button", { name: "Play" }));
+    const labels = mockSendCommand.mock.calls.map((call) =>
+      ((call as unknown[])[1] as { items: { label: string }[] }).items.map((item) => item.label),
+    );
+    expect(labels).toEqual([
+      ["Edit workspace", "Stop syncing workspace", "Add workspace"],
+      ["Edit workspace", "Add workspace"],
+    ]);
   });
 });
