@@ -592,4 +592,31 @@ describe("workspace sync source", () => {
     expect(getTab(existing)?.order).toBe(3);
     expect(a.engine.getIssues()).toEqual([]);
   });
+
+  it("stops applying when the workspace stops syncing meanwhile", async () => {
+    const service = createFakeAppDataService();
+    const a = await machine(service).boot();
+    const existing = await a.bookmark("https://example.com/existing");
+    await a.commands.send(WORKSPACES_SET_SYNCED, { workspaceId: a.workspace().id, synced: true });
+    await a.engine.run();
+    const { key, value } = remote(service);
+    const tabs = value.tabs as Record<string, Record<string, unknown>>;
+    service.write(NS, key, {
+      ...value,
+      tabs: {
+        added: { ...tabs[existing], url: "https://example.com/added", order: 1 },
+        [existing]: { ...tabs[existing], order: 7 },
+      },
+    });
+    vi.mocked(a.platform.createTab).mockImplementationOnce(async () => {
+      await a.commands.send(WORKSPACES_SET_SYNCED, {
+        workspaceId: a.workspace().id,
+        synced: false,
+      });
+      return crypto.randomUUID() as TabId;
+    });
+    await a.engine.run();
+    expect(getTab(existing)?.order).toBe(0);
+    expect(a.workspace().syncId).toBeUndefined();
+  });
 });

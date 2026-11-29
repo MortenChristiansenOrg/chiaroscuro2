@@ -484,6 +484,8 @@ export class SyncEngine {
         await this.save();
         return;
       }
+      // Only a saved version settles the conflict; otherwise it stays to be chosen again.
+      await source.flush?.();
       if (jsonEqual(value, seen.remoteValue))
         this.record(id, seen.remoteRevision, seen.remoteValue, seen.remote);
       else if (value !== null) {

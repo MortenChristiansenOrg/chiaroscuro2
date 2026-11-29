@@ -937,4 +937,26 @@ describe("SyncEngine with items each machine chooses to sync", () => {
     expect(service.value(NS, "one")).toBeUndefined();
     expect(a.engine.getIssues()).toMatchObject([{ kind: "not-uploaded" }]);
   });
+
+  it("keeps a conflict open when this machine's version can't be saved", async () => {
+    const service = createFakeAppDataService();
+    const a = machine(service);
+    const b = machine(service);
+    a.items.set("one", { name: "x" });
+    await a.engine.run();
+    await b.engine.run();
+    a.items.set("one", { name: "A" });
+    b.items.set("one", { name: "B" });
+    await a.engine.run();
+    await b.engine.run();
+    const source = (b.engine as unknown as { sources: SyncSource[] }).sources[0] as SyncSource;
+    source.flush = async () => {
+      throw new Error("ENOSPC: no space left on device");
+    };
+    await expect(b.engine.resolve(`${NS}/one`, "this-machine", version(b))).rejects.toThrow(
+      "ENOSPC",
+    );
+    expect(service.value(NS, "one")).toEqual({ name: "A" });
+    expect(b.engine.getIssues()).toMatchObject([{ kind: "conflict" }]);
+  });
 });

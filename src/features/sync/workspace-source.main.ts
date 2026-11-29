@@ -252,7 +252,7 @@ export function createWorkspaceSource(deps: { dataStore: DataStore }): SyncSourc
         updateSyncedWorkspace(ws.id, look);
         // A change that fails halfway stays a local edit, which the next run merges with the
         // same version.
-        await fill(ws.id, record, local);
+        await fill(key, ws.id, record, local);
         await deps.dataStore.flush?.();
         return;
       }
@@ -260,7 +260,7 @@ export function createWorkspaceSource(deps: { dataStore: DataStore }): SyncSourc
       // leaves nothing behind, so adding it can be tried again.
       const workspaceId = crypto.randomUUID() as WorkspaceId;
       try {
-        await fill(workspaceId, record, null);
+        await fill(key, workspaceId, record, null);
         // Folders and tabs are saved before the workspace that shows them.
         await deps.dataStore.flush?.();
         createSyncedWorkspace(key, look, workspaceId);
@@ -288,7 +288,12 @@ export function createWorkspaceSource(deps: { dataStore: DataStore }): SyncSourc
   }
 
   /** Make a workspace's folders and tabs match `record`; `local` is what it synced before. */
-  async function fill(workspaceId: WorkspaceId, record: WorkspaceRecord, local: JsonValue | null) {
+  async function fill(
+    key: string,
+    workspaceId: WorkspaceId,
+    record: WorkspaceRecord,
+    local: JsonValue | null,
+  ) {
     // Folders first, so tabs can go into them.
     const localFolders = new Map(
       getFoldersForWorkspace(workspaceId).map((folder) => [getFolderSyncKey(folder.id), folder]),
@@ -320,6 +325,8 @@ export function createWorkspaceSource(deps: { dataStore: DataStore }): SyncSourc
       local === null ? undefined : getAllWorkspaces().find((ws) => ws.id === workspaceId);
     const unchanged = (tabKey: string) => {
       if (!workspace) return;
+      // Stopped syncing meanwhile: its tabs stay as they are here.
+      if (workspace.syncId !== key) throw new LocalChangedError();
       const now = snapshot(workspace, local).tabs;
       const current = Object.hasOwn(now, tabKey) ? now[tabKey] : undefined;
       if (
