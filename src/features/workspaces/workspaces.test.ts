@@ -28,7 +28,7 @@ import {
   TABS_UPDATED,
   type Tab,
 } from "../tabs/tabs.shared";
-import feature, { getWorkspace } from "./workspaces.main";
+import feature, { getWorkspace, setWorkspaceSyncId } from "./workspaces.main";
 import {
   type PersistedWorkspace,
   WORKSPACES_CREATE,
@@ -541,6 +541,21 @@ describe("workspaces commands", () => {
 
       expect(getWorkspace(personal)?.syncId).toBe(syncId);
       expect(closeTab).not.toHaveBeenCalled();
+    });
+
+    it("doesn't let sync give a workspace being deleted its key back", async () => {
+      const { commands, personal, closeTab } = await setupDelete((personal) => [
+        makeTab({ workspaceId: personal, bookmarked: true }),
+      ]);
+      const syncIds: (string | undefined)[] = [];
+      closeTab.mockImplementation(async () => {
+        setWorkspaceSyncId(personal, "restored-key");
+        syncIds.push(getWorkspace(personal)?.syncId);
+      });
+
+      await commands.send(WORKSPACES_DELETE, { workspaceId: personal });
+
+      expect(syncIds).toEqual([undefined]);
     });
 
     it("doesn't start syncing a workspace being deleted", async () => {

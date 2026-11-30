@@ -56,6 +56,7 @@ interface Deps {
 const _state = featureState<{
   workspaces: Map<WorkspaceId, Workspace>;
   originalUrls: Map<TabId, string>;
+  deleting: ReadonlySet<WorkspaceId>;
   save: (ws: Workspace) => void;
   emitUpdated: (ws: Workspace) => void;
   emitCreated: (ws: Workspace) => void;
@@ -124,6 +125,7 @@ export default defineFeature<Deps>({
     _state.init({
       workspaces,
       originalUrls,
+      deleting,
       save,
       emitUpdated(ws) {
         events.emit(WORKSPACES_UPDATED, { workspace: ws });
@@ -608,9 +610,10 @@ export function updateSyncedWorkspace(id: WorkspaceId, look: SyncedWorkspaceLook
 
 /** Start or stop syncing a workspace under a given key, as sync applies a removal. */
 export function setWorkspaceSyncId(id: WorkspaceId, syncId: string | undefined): void {
-  const { workspaces, save, emitUpdated } = _state.get();
+  const { workspaces, deleting, save, emitUpdated } = _state.get();
   const ws = workspaces.get(id);
-  if (!ws || ws.syncId === syncId) return;
+  // A workspace being deleted no longer syncs, also when sync rolls back a removal.
+  if (!ws || ws.syncId === syncId || (syncId && deleting.has(id))) return;
   if (syncId) ws.syncId = syncId;
   else delete ws.syncId;
   save(ws);
