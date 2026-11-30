@@ -30,6 +30,7 @@ import {
 } from "../tabs/tabs.shared";
 import feature, { getWorkspace } from "./workspaces.main";
 import {
+  type PersistedWorkspace,
   WORKSPACES_CREATE,
   WORKSPACES_CREATED,
   WORKSPACES_DELETE,
@@ -393,11 +394,28 @@ describe("workspaces commands", () => {
       expect(getWorkspace(personal)).toBeUndefined();
     });
 
+    it("closes the shown bookmark last, so the others aren't shown in turn", async () => {
+      const { commands, personal, closeTab, setActiveTabId } = await setupDelete((personal) => [
+        makeTab({ id: "shown" as TabId, workspaceId: personal, bookmarked: true }),
+        makeTab({ id: "other" as TabId, workspaceId: personal, bookmarked: true }),
+      ]);
+      setActiveTabId("shown" as TabId);
+
+      await commands.send(WORKSPACES_DELETE, { workspaceId: personal });
+
+      expect(closeTab.mock.calls.map(([{ tabId }]) => tabId)).toEqual(["other", "shown"]);
+    });
+
     it("keeps a page the user stays on as a temporary tab and still deletes", async () => {
       const { commands, events, work, personal, tabs, closeTab, remove } = await setupDelete(
         (personal) => [
           makeTab({ id: "closes" as TabId, workspaceId: personal, bookmarked: true }),
-          makeTab({ id: "stays" as TabId, workspaceId: personal, bookmarked: true }),
+          makeTab({
+            id: "stays" as TabId,
+            workspaceId: personal,
+            bookmarked: true,
+            folderId: "folder" as FolderId,
+          }),
         ],
       );
       closeTab.mockImplementation(async ({ tabId }) => {
@@ -410,7 +428,12 @@ describe("workspaces commands", () => {
       await commands.send(WORKSPACES_DELETE, { workspaceId: personal });
 
       expect(tabs).toEqual([
-        expect.objectContaining({ id: "stays", workspaceId: work, bookmarked: false }),
+        expect.objectContaining({
+          id: "stays",
+          workspaceId: work,
+          bookmarked: false,
+          folderId: null,
+        }),
       ]);
       expect(getWorkspace(personal)).toBeUndefined();
       expect(deleted).toHaveBeenCalledWith({ workspaceId: personal });
@@ -482,16 +505,24 @@ describe("workspaces commands", () => {
         await commands.send(WORKSPACES_SET_SYNCED, { workspaceId: personal, synced });
       const flush = vi.fn(async () => {});
       dataStore.flush = flush;
-      const atClose: { listed: boolean; syncId?: string; flushed: boolean }[] = [];
+      const saved = dataStore.collection<PersistedWorkspace>("workspaces");
+      const atClose: { listed: boolean; syncId?: string; saved?: string; flushed: boolean }[] = [];
       closeTab.mockImplementation(async () => {
         const ws = getWorkspace(personal);
-        atClose.push({ listed: !!ws, syncId: ws?.syncId, flushed: flush.mock.calls.length > 0 });
+        atClose.push({
+          listed: !!ws,
+          syncId: ws?.syncId,
+          saved: (await saved.findOne(personal))?.syncId,
+          flushed: flush.mock.calls.length > 0,
+        });
         throw new Error("The user stayed on the page");
       });
 
       await commands.send(WORKSPACES_DELETE, { workspaceId: personal });
 
-      expect(atClose).toEqual([{ listed: true, syncId: undefined, flushed: true }]);
+      expect(atClose).toEqual([
+        { listed: true, syncId: undefined, saved: undefined, flushed: true },
+      ]);
     });
 
     it("keeps the workspace synced when stopping its sync can't be saved", async () => {

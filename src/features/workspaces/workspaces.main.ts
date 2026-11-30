@@ -302,7 +302,11 @@ export default defineFeature<Deps>({
         // Bookmarks belong to the workspace and go with it. A page the user chooses to stay
         // on stays open as a temporary tab, so nothing in it is lost.
         const isBookmark = (tab: Tab) => tab.bookmarked && !isPinned(tab.id);
-        const bookmarks = getTabsForWorkspace(workspaceId).filter(isBookmark);
+        // The shown one closes last: closing it shows the workspace's next tab, which would
+        // load and show each bookmark in turn.
+        const bookmarks = getTabsForWorkspace(workspaceId)
+          .filter(isBookmark)
+          .sort((a, b) => Number(a.id === getActiveTabId()) - Number(b.id === getActiveTabId()));
         for (const { id } of bookmarks) {
           // Pinned or moved while an earlier page was asking stays as it is.
           const tab = getTabsForWorkspace(workspaceId).find((t) => t.id === id);
