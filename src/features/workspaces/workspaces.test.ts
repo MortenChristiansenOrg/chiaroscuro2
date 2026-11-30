@@ -129,6 +129,29 @@ describe("workspaces commands", () => {
   });
 
   describe("WORKSPACES_SWITCH", () => {
+    it("keeps a tab shown right after switching to an empty workspace", async () => {
+      vi.useFakeTimers();
+      const { commands, events, platform, setActiveWsId } = setup();
+      const work = await commands.send(WORKSPACES_CREATE, {
+        name: "Work",
+        color: "blue",
+        icon: "W",
+      });
+      const empty = await commands.send(WORKSPACES_CREATE, {
+        name: "Empty",
+        color: "red",
+        icon: "E",
+      });
+      setActiveWsId(work);
+
+      await commands.send(WORKSPACES_SWITCH, { workspaceId: empty });
+      events.emit(TABS_ACTIVATED, { tabId: "shown" as TabId, previousTabId: null });
+      vi.runAllTimers();
+
+      expect(platform.hideAllTabs).not.toHaveBeenCalled();
+      vi.useRealTimers();
+    });
+
     it("hides all tabs, emits SWITCHED", async () => {
       vi.useFakeTimers();
       const { commands, events, platform, setActiveWsId } = setup();
@@ -471,11 +494,15 @@ describe("workspaces commands", () => {
       expect(getWorkspace(work)).toBeDefined();
     });
 
-    it("stops syncing the workspace on disk before any bookmark closes", async () => {
+    it.each([
+      ["synced workspace", [true]],
+      ["workspace that just stopped syncing", [true, false]],
+    ])("saves a %s as not synced before any bookmark closes", async (_, steps) => {
       const { commands, dataStore, personal, closeTab } = await setupDelete((personal) => [
         makeTab({ workspaceId: personal, bookmarked: true }),
       ]);
-      await commands.send(WORKSPACES_SET_SYNCED, { workspaceId: personal, synced: true });
+      for (const synced of steps)
+        await commands.send(WORKSPACES_SET_SYNCED, { workspaceId: personal, synced });
       const flush = vi.fn(async () => {});
       dataStore.flush = flush;
       const atClose: { listed: boolean; syncId?: string; flushed: boolean }[] = [];
@@ -559,7 +586,7 @@ describe("workspaces commands", () => {
       expect(tabs).toEqual([expect.objectContaining({ id: "asks", workspaceId: work })]);
     });
 
-    it("doesn't switch to or move tabs into a workspace being deleted", async () => {
+    it("doesn't move tabs into a workspace being deleted, and leaves it once deleted", async () => {
       const {
         commands,
         events,
@@ -587,7 +614,9 @@ describe("workspaces commands", () => {
 
       await commands.send(WORKSPACES_DELETE, { workspaceId: personal });
 
-      expect(switched).not.toHaveBeenCalled();
+      expect(switched).toHaveBeenLastCalledWith(
+        expect.objectContaining({ workspaceId: work, previousWorkspaceId: personal }),
+      );
       expect(deps.getActiveWorkspaceId()).toBe(work);
       expect(other.workspaceId).toBe(work);
     });

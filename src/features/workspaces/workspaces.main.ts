@@ -141,10 +141,17 @@ export default defineFeature<Deps>({
       },
     });
 
+    let pendingHideAllTabsTimer: ReturnType<typeof setTimeout> | null = null;
+
     // Keep workspace activeTabId up-to-date on every non-pinned tab activation,
     // so the workspace always remembers the last workspace-local tab even if the
     // user later clicks a pinned tab before switching workspaces.
     events.on(TABS_ACTIVATED, ({ tabId }) => {
+      // A tab shown right after switching to an empty workspace must stay shown.
+      if (tabId && pendingHideAllTabsTimer !== null) {
+        clearTimeout(pendingHideAllTabsTimer);
+        pendingHideAllTabsTimer = null;
+      }
       const wsId = getActiveWorkspaceId();
       if (!wsId || !tabId) return;
       if (isPinned(tabId)) return;
@@ -160,14 +167,8 @@ export default defineFeature<Deps>({
       else if (tab.bookmarked && !originalUrls.has(tab.id)) originalUrls.set(tab.id, tab.url);
     });
 
-    let pendingHideAllTabsTimer: ReturnType<typeof setTimeout> | null = null;
-
-    // Nothing switches to a workspace being deleted, except to ask about one of its pages.
-    commands.handle(WORKSPACES_SWITCH, async ({ workspaceId }) => {
-      if (!deleting.has(workspaceId)) await switchWorkspace(workspaceId);
-    });
-
-    async function switchWorkspace(workspaceId: WorkspaceId): Promise<void> {
+    commands.handle(WORKSPACES_SWITCH, async (payload) => {
+      const { workspaceId } = payload;
       const ws = workspaces.get(workspaceId);
       if (!ws) return;
 
@@ -218,7 +219,7 @@ export default defineFeature<Deps>({
         previousWorkspaceId: previousWsId,
         workspaceName: ws.name,
       });
-    }
+    });
 
     commands.handle(WORKSPACES_CREATE, async (payload) => {
       const id = crypto.randomUUID() as WorkspaceId;
@@ -282,24 +283,27 @@ export default defineFeature<Deps>({
       const defaultWs = [...workspaces.values()].find((w) => w.id !== workspaceId);
       if (!ws || !defaultWs) return; // Keep the last workspace
 
-      // Stop syncing it first, and on disk, so a delete that is cut short (even by a restart)
-      // can't be uploaded as bookmarks removed on other machines.
-      const { syncId } = ws;
-      if (syncId) {
-        delete ws.syncId;
-        save(ws);
+      // Nothing moves into it or starts syncing it while its tabs leave.
+      deleting.add(workspaceId);
+      try {
+        // Stop syncing it first, and on disk (also when sync was just stopped), so a delete
+        // cut short, even by a restart, can't upload its closed bookmarks as removals.
+        const { syncId } = ws;
+        if (syncId) {
+          delete ws.syncId;
+          save(ws);
+        }
         try {
           await dataStore.flush?.();
         } catch (error) {
-          // Still synced on disk: a retry must try again before closing anything.
-          ws.syncId = syncId;
-          save(ws);
+          // Maybe still synced on disk: a retry must save again before closing anything.
+          if (syncId) {
+            ws.syncId = syncId;
+            save(ws);
+          }
           throw error;
         }
-      }
-      // Nothing moves into it, switches to it or syncs it while its tabs leave.
-      deleting.add(workspaceId);
-      try {
+
         // Bookmarks belong to the workspace and go with it. A page the user chooses to stay
         // on stays open as a temporary tab, so nothing in it is lost.
         const isBookmark = (tab: Tab) => tab.bookmarked && !isPinned(tab.id);
@@ -469,7 +473,7 @@ export default defineFeature<Deps>({
         remember(ws);
         if (ws.id !== getActiveWorkspaceId()) {
           ws.activeTabId = tabId;
-          await switchWorkspace(ws.id);
+          await commands.send(WORKSPACES_SWITCH, { workspaceId: ws.id });
         }
       }
       if (getActiveTabId() !== tabId) await commands.send(TABS_ACTIVATE, { tabId });
@@ -482,7 +486,8 @@ export default defineFeature<Deps>({
         // The page they were on is gone: stay on this one.
         if (!fromWorkspaceId || !workspaces.has(fromWorkspaceId)) return;
         if (fromTabId && !exists(fromTabId, fromWorkspaceId)) return;
-        if (fromWorkspaceId !== getActiveWorkspaceId()) await switchWorkspace(fromWorkspaceId);
+        if (fromWorkspaceId !== getActiveWorkspaceId())
+          await commands.send(WORKSPACES_SWITCH, { workspaceId: fromWorkspaceId });
         if (fromTabId && getActiveTabId() !== fromTabId)
           await commands.send(TABS_ACTIVATE, { tabId: fromTabId });
         for (const [ws, tab] of remembered) {
