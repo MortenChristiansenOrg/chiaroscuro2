@@ -465,6 +465,29 @@ describe("workspaces commands", () => {
       expect(tabs).toEqual([expect.objectContaining({ id: "parent", workspaceId: work })]);
     });
 
+    it("closes tabs opened while others close, but not forever", async () => {
+      const { commands, personal, tabs, closeTab, remove } = await setupDelete((personal) => [
+        makeTab({ id: "first" as TabId, workspaceId: personal }),
+      ]);
+      let opened = 0;
+      closeTab.mockImplementation(async ({ tabId }) => {
+        remove(tabId);
+        // Something keeps opening a replacement.
+        tabs.push(makeTab({ id: `new-${++opened}` as TabId, workspaceId: personal }));
+      });
+
+      await commands.send(WORKSPACES_DELETE, { workspaceId: personal });
+
+      expect(closeTab).toHaveBeenCalledTimes(3);
+      expect(getWorkspace(personal)).toBeDefined();
+
+      closeTab.mockImplementation(async ({ tabId }) => {
+        remove(tabId);
+      });
+      await commands.send(WORKSPACES_DELETE, { workspaceId: personal });
+      expect(getWorkspace(personal)).toBeUndefined();
+    });
+
     it("doesn't move a tab out of a workspace being deleted", async () => {
       const { commands, personal, tabs, closeTab, setActiveWsId } = await setupDelete(
         (personal) => [

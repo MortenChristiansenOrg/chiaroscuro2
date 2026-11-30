@@ -306,13 +306,8 @@ export default defineFeature<Deps>({
 
         // Its tabs go with it. Pinned tabs belong to every workspace and stay.
         const inWorkspace = () => getTabsForWorkspace(workspaceId).filter((t) => !isPinned(t.id));
-        // The shown one closes last: closing it shows the workspace's next tab, which would
-        // load and show each tab in turn.
-        const tabs = inWorkspace().sort(
-          (a, b) => Number(a.id === getActiveTabId()) - Number(b.id === getActiveTabId()),
-        );
         const stillHere = (id: TabId) => inWorkspace().some((t) => t.id === id);
-        for (const { id } of tabs) {
+        async function close(id: TabId) {
           // A page the user stays on keeps its tab; the others still close. Sub-tabs close
           // first, also one opened meanwhile, so one the user stays on keeps its tab here too.
           let stayed = false;
@@ -325,6 +320,21 @@ export default defineFeature<Deps>({
           // A tab pinned while a page was asking stays.
           if (!stayed && stillHere(id))
             await commands.send(TABS_CLOSE, { tabId: id }).catch(() => {});
+        }
+        // Tabs opened while others close (say, by an extension) close too, a few rounds at
+        // most so one that keeps reopening can't hold the delete forever.
+        const tried = new Set<TabId>();
+        for (let round = 0; round < 3; round++) {
+          // The shown one closes last: closing it shows the workspace's next tab, which
+          // would load and show each tab in turn.
+          const tabs = inWorkspace()
+            .filter((t) => !tried.has(t.id))
+            .sort((a, b) => Number(a.id === getActiveTabId()) - Number(b.id === getActiveTabId()));
+          if (tabs.length === 0) break;
+          for (const { id } of tabs) {
+            tried.add(id);
+            await close(id);
+          }
         }
         // A page the user stayed on keeps the workspace. It stays unsynced, so the tabs that
         // did close aren't removed on other machines.
