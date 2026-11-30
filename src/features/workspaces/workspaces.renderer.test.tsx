@@ -187,9 +187,7 @@ describe("WorkspaceEditor", () => {
 
     fireEvent.click(screen.getByText("Delete"));
 
-    expect(confirmSpy).toHaveBeenCalledWith(
-      'Delete workspace "Work" and its bookmarks? Its other tabs move to another workspace.',
-    );
+    expect(confirmSpy).toHaveBeenCalledWith('Delete workspace "Work" and all its tabs?');
     expect(mockSendCommand).toHaveBeenCalledWith("workspaces:delete", { workspaceId: "ws-1" });
     expect(onClose).toHaveBeenCalled();
   });

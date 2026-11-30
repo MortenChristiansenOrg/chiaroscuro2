@@ -182,12 +182,7 @@ export function WorkspaceEditor({
 
   const handleDelete = () => {
     if (!workspace) return;
-    if (
-      !window.confirm(
-        `Delete workspace "${workspace.name}" and its bookmarks? Its other tabs move to another workspace.`,
-      )
-    )
-      return;
+    if (!window.confirm(`Delete workspace "${workspace.name}" and all its tabs?`)) return;
     sendCommand(WORKSPACES_DELETE, { workspaceId: workspace.id });
     onClose();
   };
