@@ -166,8 +166,9 @@ JSON documents with revisions. Sync is optional and off until a machine is conne
 - Each machine keeps its own ids for tabs and folders it created from another machine's
   version, and remembers the other machine's key for them (`syncId`). A tab moved to another
   workspace gets a new key, so it never shares one with a tab already there. Deleting a
-  workspace moves its tabs to another workspace as before; if that one syncs, they sync with
-  it.
+  workspace stops syncing it first, saved to disk, so its deleted bookmarks and folders aren't
+  removed from the service or other machines. Its other tabs move to another workspace as
+  temporary or pinned tabs, which don't sync.
 - A synced tab's icon is a web address or an inline image; anything else isn't synced or
   accepted.
 - A bookmarked tab that can't be restored at startup counts as lost local data, so it isn't
