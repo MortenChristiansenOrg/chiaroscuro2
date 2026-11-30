@@ -7,6 +7,8 @@ import { featureState } from "../../shared/feature-state";
 import { logError } from "../../shared/log";
 import type { TabId, WindowId, WorkspaceId } from "../../shared/types";
 import { isPinned } from "../pinned-tabs/pinned-tabs.main";
+import { hasSubTabs } from "../sub-tabs/sub-tabs.main";
+import { SUB_TABS_CLOSE_ALL, type SubTabsCommands } from "../sub-tabs/sub-tabs.shared";
 import type { Tab, TabsCommands, TabsEvents } from "../tabs/tabs.shared";
 import {
   TABS_ACTIVATE,
@@ -36,7 +38,9 @@ import {
   type WorkspacesEvents,
 } from "./workspaces.shared";
 
-type AllCommands = WorkspacesCommands & TabsCommands;
+type AllCommands = WorkspacesCommands &
+  TabsCommands &
+  Pick<SubTabsCommands, typeof SUB_TABS_CLOSE_ALL>;
 type AllEvents = WorkspacesEvents & Pick<TabsEvents, typeof TABS_UPDATED | typeof TABS_ACTIVATED>;
 
 interface Deps {
@@ -95,7 +99,7 @@ export default defineFeature<Deps>({
     const wsCollection: Collection<PersistedWorkspace> = dataStore.collection("workspaces");
     const workspaces = new Map<WorkspaceId, Workspace>();
     const originalUrls = new Map<TabId, string>();
-    // Workspaces whose tabs are leaving because they are being deleted.
+    // Workspaces whose tabs are closing because they are being deleted.
     const deleting = new Set<WorkspaceId>();
 
     function emitListChanged(): void {
@@ -279,7 +283,7 @@ export default defineFeature<Deps>({
       const defaultWs = [...workspaces.values()].find((w) => w.id !== workspaceId);
       if (!ws || !defaultWs) return; // Keep the last workspace
 
-      // Nothing moves into it or starts syncing it while its tabs leave.
+      // Nothing moves into or out of it, or starts syncing it, while its tabs close.
       deleting.add(workspaceId);
       try {
         // Stop syncing it first, and on disk (also when sync was just stopped), so a delete
@@ -310,7 +314,15 @@ export default defineFeature<Deps>({
         for (const { id } of tabs) {
           // A tab pinned while an earlier page was asking stays.
           if (!inWorkspace().some((t) => t.id === id)) continue;
-          // A page the user stays on keeps its tab; the others still close.
+          // A page the user stays on keeps its tab; the others still close. Sub-tabs close
+          // first, so one the user stays on keeps its tab here too.
+          if (hasSubTabs(id)) {
+            const stayed = await commands.send(SUB_TABS_CLOSE_ALL, { parentTabId: id }).then(
+              () => false,
+              () => true,
+            );
+            if (stayed) continue;
+          }
           await commands.send(TABS_CLOSE, { tabId: id }).catch(() => {});
         }
         // A page the user stayed on keeps the workspace. It stays unsynced, so the tabs that
@@ -355,7 +367,8 @@ export default defineFeature<Deps>({
       if (!tabId || isPinned(tabId)) return;
 
       const currentWsId = getActiveWorkspaceId();
-      if (!currentWsId || currentWsId === targetWorkspaceId) return;
+      // A workspace being deleted closes its tabs; none moves out.
+      if (!currentWsId || currentWsId === targetWorkspaceId || deleting.has(currentWsId)) return;
 
       const allTabs = getTabsForWorkspace(currentWsId);
       const tab = allTabs.find((t) => t.id === tabId);

@@ -15,7 +15,13 @@ vi.mock("../pinned-tabs/pinned-tabs.main", () => ({
   isPinned: vi.fn(() => false),
 }));
 
+vi.mock("../sub-tabs/sub-tabs.main", () => ({
+  hasSubTabs: vi.fn(() => false),
+}));
+
 import { isPinned } from "../pinned-tabs/pinned-tabs.main";
+import { hasSubTabs } from "../sub-tabs/sub-tabs.main";
+import { SUB_TABS_CLOSE_ALL } from "../sub-tabs/sub-tabs.shared";
 import { getTabsForWorkspace } from "../tabs/tabs.main";
 import {
   TABS_ACTIVATE,
@@ -103,6 +109,7 @@ describe("workspaces commands", () => {
   beforeEach(() => {
     (getTabsForWorkspace as ReturnType<typeof vi.fn>).mockReturnValue([]);
     vi.mocked(isPinned).mockReturnValue(false);
+    vi.mocked(hasSubTabs).mockReturnValue(false);
   });
 
   describe("WORKSPACES_CREATE", () => {
@@ -399,6 +406,52 @@ describe("workspaces commands", () => {
       expect(getWorkspace(personal)?.syncId).toBeUndefined();
       expect(updated).toHaveBeenCalledWith({ workspace: getWorkspace(personal) });
       expect(deleted).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["closes a tab's sub-tabs, then the tab", false],
+      ["keeps a tab and its workspace when the user stays on a sub-tab", true],
+    ])("%s", async (_, stays) => {
+      const { commands, personal, closeTab } = await setupDelete((personal) => [
+        makeTab({ id: "parent" as TabId, workspaceId: personal }),
+      ]);
+      vi.mocked(hasSubTabs).mockImplementation((id) => id === "parent");
+      const closeSubTabs = vi.fn(async () => {
+        if (stays) throw new Error("The user stayed on the page");
+      });
+      commands.handle(SUB_TABS_CLOSE_ALL, closeSubTabs);
+
+      await commands.send(WORKSPACES_DELETE, { workspaceId: personal });
+
+      expect(closeSubTabs).toHaveBeenCalledWith({ parentTabId: "parent" });
+      expect(closeTab).toHaveBeenCalledTimes(stays ? 0 : 1);
+      expect(getWorkspace(personal) !== undefined).toBe(stays);
+    });
+
+    it("doesn't move a tab out of a workspace being deleted", async () => {
+      const { commands, personal, tabs, closeTab, setActiveWsId } = await setupDelete(
+        (personal) => [
+          makeTab({ id: "first" as TabId, workspaceId: personal }),
+          makeTab({ id: "second" as TabId, workspaceId: personal }),
+        ],
+      );
+      setActiveWsId(personal);
+      const target = await commands.send(WORKSPACES_CREATE, { name: "T", color: "red", icon: "T" });
+      closeTab.mockImplementationOnce(async ({ tabId }) => {
+        await commands.send(WORKSPACES_MOVE_TAB, {
+          tabId: "second" as TabId,
+          targetWorkspaceId: target,
+        });
+        tabs.splice(
+          tabs.findIndex((tab) => tab.id === tabId),
+          1,
+        );
+      });
+
+      await commands.send(WORKSPACES_DELETE, { workspaceId: personal });
+
+      expect(tabs).toEqual([]);
+      expect(getWorkspace(personal)).toBeUndefined();
     });
 
     it("moves a pinned tab out of the deleted workspace's folders", async () => {
