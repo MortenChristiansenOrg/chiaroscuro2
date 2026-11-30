@@ -85,7 +85,8 @@ See also: `TabsFeature.specs.md` for details on the tab list UI (persistent vs e
 - Choose Delete and confirm.
 - The workspace's bookmarked tabs and folders are deleted with it. Its other tabs move to another
   remaining workspace; pinned tabs stay pinned.
-- If a bookmarked tab's page asks before leaving and you stay, the workspace is not deleted.
+- If a bookmarked tab's page asks before leaving and you stay, that page moves to the other
+  workspace as a temporary tab; the workspace is still deleted.
 - If you deleted the currently active workspace, the app activates another remaining workspace.
 
 ### Sync a workspace
