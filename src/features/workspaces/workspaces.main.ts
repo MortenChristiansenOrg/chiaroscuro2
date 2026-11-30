@@ -95,6 +95,8 @@ export default defineFeature<Deps>({
     const wsCollection: Collection<PersistedWorkspace> = dataStore.collection("workspaces");
     const workspaces = new Map<WorkspaceId, Workspace>();
     const originalUrls = new Map<TabId, string>();
+    // Workspaces whose tabs are leaving because they are being deleted.
+    const deleting = new Set<WorkspaceId>();
 
     function emitListChanged(): void {
       events.emit(WORKSPACES_LIST_CHANGED, { workspaces: [...workspaces.values()] });
@@ -163,7 +165,7 @@ export default defineFeature<Deps>({
     commands.handle(WORKSPACES_SWITCH, async (payload) => {
       const { workspaceId } = payload;
       const ws = workspaces.get(workspaceId);
-      if (!ws) return;
+      if (!ws || deleting.has(workspaceId)) return;
 
       const previousWsId = getActiveWorkspaceId() ?? null;
       if (previousWsId === workspaceId) return;
@@ -263,41 +265,57 @@ export default defineFeature<Deps>({
     });
 
     // Deletes run one at a time, so one can't move tabs into a workspace another is deleting.
-    let deleting = Promise.resolve();
+    let deletes = Promise.resolve();
     commands.handle(WORKSPACES_DELETE, ({ workspaceId }) => {
-      const run = deleting.then(() => deleteWorkspace(workspaceId));
-      deleting = run.catch(() => {});
+      const run = deletes.then(() => deleteWorkspace(workspaceId));
+      deletes = run.catch(() => {});
       return run;
     });
 
     async function deleteWorkspace(workspaceId: WorkspaceId): Promise<void> {
-      if (workspaces.size <= 1 || !workspaces.has(workspaceId)) return; // Keep the last one
-      // Gone before anything waits, so sync can't record the workspace half deleted.
-      workspaces.delete(workspaceId);
-      const [defaultWsId] = workspaces.keys();
-      const defaultWs = defaultWsId && workspaces.get(defaultWsId);
-      if (!defaultWsId || !defaultWs) return;
+      const ws = workspaces.get(workspaceId);
+      const defaultWs = [...workspaces.values()].find((w) => w.id !== workspaceId);
+      if (!ws || !defaultWs) return; // Keep the last workspace
 
-      // Bookmarks belong to the workspace and go with it. A page the user chooses to stay on
-      // stays open as a temporary tab, so nothing in it is lost.
-      const isBookmark = (tab: Tab) => tab.bookmarked && !isPinned(tab.id);
-      for (const tab of getTabsForWorkspace(workspaceId).filter(isBookmark)) {
-        await commands.send(TABS_CLOSE, { tabId: tab.id }).catch(() => {});
+      // Stop syncing it first, and on disk, so a delete that is cut short (even by a restart)
+      // can't be uploaded as bookmarks removed on other machines.
+      if (ws.syncId) {
+        delete ws.syncId;
+        save(ws);
+        await dataStore.flush?.();
       }
+      // Nothing moves into it or shows it while its tabs leave.
+      deleting.add(workspaceId);
+      try {
+        // Bookmarks belong to the workspace and go with it. A page the user chooses to stay
+        // on stays open as a temporary tab, so nothing in it is lost.
+        const isBookmark = (tab: Tab) => tab.bookmarked && !isPinned(tab.id);
+        const bookmarks = getTabsForWorkspace(workspaceId).filter(isBookmark);
+        for (const { id } of bookmarks) {
+          // Pinned or moved while an earlier page was asking stays as it is.
+          const tab = getTabsForWorkspace(workspaceId).find((t) => t.id === id);
+          if (tab && isBookmark(tab))
+            await commands.send(TABS_CLOSE, { tabId: id }).catch(() => {});
+        }
 
-      // Move the remaining tabs to the default workspace via command (avoids mutating
-      // external Tab objects). None keeps a place in the deleted workspace's folders.
-      for (const tab of getTabsForWorkspace(workspaceId)) {
-        if (isBookmark(tab)) await commands.send(TABS_TOGGLE_BOOKMARK, { tabId: tab.id });
-        else if (tab.folderId)
-          await commands.send(TABS_SET_FOLDER_ID, { tabId: tab.id, folderId: null });
-        await commands.send(TABS_SET_WORKSPACE, { tabId: tab.id, workspaceId: defaultWsId });
-        if (!defaultWs.activeTabId) defaultWs.activeTabId = tab.id;
+        // Move the remaining tabs to the default workspace via command (avoids mutating
+        // external Tab objects). None keeps a place in the deleted workspace's folders.
+        for (const tab of getTabsForWorkspace(workspaceId)) {
+          if (isBookmark(tab)) await commands.send(TABS_TOGGLE_BOOKMARK, { tabId: tab.id });
+          else if (tab.folderId)
+            await commands.send(TABS_SET_FOLDER_ID, { tabId: tab.id, folderId: null });
+          await commands.send(TABS_SET_WORKSPACE, { tabId: tab.id, workspaceId: defaultWs.id });
+          if (!defaultWs.activeTabId) defaultWs.activeTabId = tab.id;
+        }
+
+        workspaces.delete(workspaceId);
+      } finally {
+        deleting.delete(workspaceId);
       }
 
       // If deleting active workspace, switch to default
       if (getActiveWorkspaceId() === workspaceId) {
-        await commands.send(WORKSPACES_SWITCH, { workspaceId: defaultWsId });
+        await commands.send(WORKSPACES_SWITCH, { workspaceId: defaultWs.id });
       }
 
       wsCollection.remove(workspaceId).catch(logError("workspaces", "remove"));
@@ -309,7 +327,7 @@ export default defineFeature<Deps>({
     commands.handle(WORKSPACES_MOVE_TAB, async (payload) => {
       const { targetWorkspaceId } = payload;
       const targetWs = workspaces.get(targetWorkspaceId);
-      if (!targetWs) return;
+      if (!targetWs || deleting.has(targetWorkspaceId)) return;
 
       const tabId = payload.tabId ?? getActiveTabId();
       if (!tabId || isPinned(tabId)) return;

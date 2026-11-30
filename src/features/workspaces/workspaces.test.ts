@@ -37,6 +37,7 @@ import {
   WORKSPACES_LIST_CHANGED,
   WORKSPACES_MOVE_TAB,
   WORKSPACES_RESTORE_TAB,
+  WORKSPACES_SET_SYNCED,
   WORKSPACES_SWITCH,
   WORKSPACES_SWITCHED,
   WORKSPACES_UPDATE,
@@ -434,13 +435,20 @@ describe("workspaces commands", () => {
       ]);
     });
 
-    it("never deletes the last workspace when deletes overlap", async () => {
-      const { commands, work, personal, closeTab } = await setupDelete((personal) => [
-        makeTab({ workspaceId: personal, bookmarked: true }),
+    it("runs overlapping deletes one at a time", async () => {
+      const { commands, work, personal, tabs, closeTab } = await setupDelete((personal) => [
+        makeTab({ id: "bookmark" as TabId, workspaceId: personal, bookmarked: true }),
+        makeTab({ id: "temporary" as TabId, workspaceId: personal, bookmarked: false }),
       ]);
+      const third = await commands.send(WORKSPACES_CREATE, {
+        name: "Third",
+        color: "green",
+        icon: "T",
+      });
       let finishClose = () => {};
       closeTab.mockImplementation(() => new Promise<void>((resolve) => (finishClose = resolve)));
 
+      // Personal's tabs go to Work, which is deleted next, so they must end up in Third.
       const first = commands.send(WORKSPACES_DELETE, { workspaceId: personal });
       const second = commands.send(WORKSPACES_DELETE, { workspaceId: work });
       await vi.waitFor(() => expect(closeTab).toHaveBeenCalled());
@@ -448,7 +456,71 @@ describe("workspaces commands", () => {
       await Promise.all([first, second]);
 
       expect(getWorkspace(personal)).toBeUndefined();
+      expect(getWorkspace(work)).toBeUndefined();
+      expect(tabs.map((tab) => tab.workspaceId)).toEqual([third, third]);
+    });
+
+    it("never deletes the last workspace when deletes overlap", async () => {
+      const { commands, work, personal } = await setupDelete(() => []);
+
+      await Promise.all([
+        commands.send(WORKSPACES_DELETE, { workspaceId: personal }),
+        commands.send(WORKSPACES_DELETE, { workspaceId: work }),
+      ]);
+
       expect(getWorkspace(work)).toBeDefined();
+    });
+
+    it("stops syncing the workspace on disk before any bookmark closes", async () => {
+      const { commands, dataStore, personal, closeTab } = await setupDelete((personal) => [
+        makeTab({ workspaceId: personal, bookmarked: true }),
+      ]);
+      await commands.send(WORKSPACES_SET_SYNCED, { workspaceId: personal, synced: true });
+      const flush = vi.fn(async () => {});
+      dataStore.flush = flush;
+      const atClose: { listed: boolean; syncId?: string; flushed: boolean }[] = [];
+      closeTab.mockImplementation(async () => {
+        const ws = getWorkspace(personal);
+        atClose.push({ listed: !!ws, syncId: ws?.syncId, flushed: flush.mock.calls.length > 0 });
+        throw new Error("The user stayed on the page");
+      });
+
+      await commands.send(WORKSPACES_DELETE, { workspaceId: personal });
+
+      expect(atClose).toEqual([{ listed: true, syncId: undefined, flushed: true }]);
+    });
+
+    it("doesn't switch to or move tabs into a workspace being deleted", async () => {
+      const {
+        commands,
+        events,
+        deps,
+        work,
+        personal,
+        tabs,
+        closeTab,
+        setActiveWsId,
+        setActiveTabId,
+      } = await setupDelete((personal) => [
+        makeTab({ id: "bookmark" as TabId, workspaceId: personal, bookmarked: true }),
+      ]);
+      const other = makeTab({ id: "other" as TabId, bookmarked: false });
+      other.workspaceId = work;
+      tabs.push(other);
+      setActiveWsId(work);
+      setActiveTabId(other.id);
+      const switched = vi.fn();
+      events.on(WORKSPACES_SWITCHED, switched);
+      closeTab.mockImplementation(async () => {
+        await commands.send(WORKSPACES_MOVE_TAB, { targetWorkspaceId: personal });
+        await commands.send(WORKSPACES_SWITCH, { workspaceId: personal });
+      });
+
+      await commands.send(WORKSPACES_DELETE, { workspaceId: personal });
+
+      expect(switched).not.toHaveBeenCalled();
+      expect(deps.getActiveWorkspaceId()).toBe(work);
+      expect(other.workspaceId).toBe(work);
     });
   });
 
