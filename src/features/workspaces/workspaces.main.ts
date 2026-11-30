@@ -277,7 +277,14 @@ export default defineFeature<Deps>({
       }
       if (!defaultWsId) return;
 
-      // Move tabs to default workspace via command (avoids mutating external Tab objects)
+      // Bookmarks belong to the workspace and go with it. They close first, so a page that
+      // keeps the user from leaving stops the delete before anything else changes.
+      for (const tab of getTabsForWorkspace(workspaceId)) {
+        if (tab.bookmarked && !isPinned(tab.id)) await commands.send(TABS_CLOSE, { tabId: tab.id });
+      }
+
+      // Move the remaining tabs to the default workspace via command (avoids mutating
+      // external Tab objects)
       const tabsInWs = getTabsForWorkspace(workspaceId);
       const defaultWs = workspaces.get(defaultWsId);
       for (const tab of tabsInWs) {

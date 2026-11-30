@@ -20,6 +20,7 @@ import { getTabsForWorkspace } from "../tabs/tabs.main";
 import {
   TABS_ACTIVATE,
   TABS_ACTIVATED,
+  TABS_CLOSE,
   TABS_NAVIGATE,
   TABS_SET_WORKSPACE,
   TABS_UPDATED,
@@ -330,6 +331,66 @@ describe("workspaces commands", () => {
       await commands.send(WORKSPACES_DELETE, { workspaceId: ws2Id });
 
       expect(deleted).toHaveBeenCalledWith({ workspaceId: ws2Id });
+    });
+
+    it("closes the workspace's bookmarks and moves its other tabs", async () => {
+      const { commands } = setup();
+      const ws1Id = await commands.send(WORKSPACES_CREATE, {
+        name: "Work",
+        color: "blue",
+        icon: "W",
+      });
+      const ws2Id = await commands.send(WORKSPACES_CREATE, {
+        name: "Personal",
+        color: "red",
+        icon: "P",
+      });
+      let tabs = [
+        makeTab({ id: "bookmark" as TabId, workspaceId: ws2Id, bookmarked: true }),
+        makeTab({ id: "temporary" as TabId, workspaceId: ws2Id, bookmarked: false }),
+      ];
+      vi.mocked(getTabsForWorkspace).mockImplementation((id) =>
+        tabs.filter((tab) => tab.workspaceId === id),
+      );
+      const closed: TabId[] = [];
+      commands.handle(TABS_CLOSE, async ({ tabId }) => {
+        closed.push(tabId);
+        tabs = tabs.filter((tab) => tab.id !== tabId);
+      });
+      const moved: { tabId: TabId; workspaceId: WorkspaceId }[] = [];
+      commands.unhandle(TABS_SET_WORKSPACE);
+      commands.handle(TABS_SET_WORKSPACE, async (payload) => {
+        moved.push(payload);
+      });
+
+      await commands.send(WORKSPACES_DELETE, { workspaceId: ws2Id });
+
+      expect(closed).toEqual(["bookmark"]);
+      expect(moved).toEqual([{ tabId: "temporary", workspaceId: ws1Id }]);
+      expect(getWorkspace(ws2Id)).toBeUndefined();
+    });
+
+    it("keeps the workspace when a bookmark's page stays open", async () => {
+      const { commands, events } = setup();
+      await commands.send(WORKSPACES_CREATE, { name: "Work", color: "blue", icon: "W" });
+      const wsId = await commands.send(WORKSPACES_CREATE, {
+        name: "Personal",
+        color: "red",
+        icon: "P",
+      });
+      vi.mocked(getTabsForWorkspace).mockReturnValue([
+        makeTab({ workspaceId: wsId, bookmarked: true }),
+      ]);
+      commands.handle(TABS_CLOSE, async () => {
+        throw new Error("The user stayed on the page");
+      });
+      const deleted = vi.fn();
+      events.on(WORKSPACES_DELETED, deleted);
+
+      await expect(commands.send(WORKSPACES_DELETE, { workspaceId: wsId })).rejects.toThrow();
+
+      expect(getWorkspace(wsId)).toBeDefined();
+      expect(deleted).not.toHaveBeenCalled();
     });
   });
 

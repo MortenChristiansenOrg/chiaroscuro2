@@ -6,6 +6,7 @@ import type { FolderId, TabId, WorkspaceId } from "../../shared/types";
 import { makeTab } from "../../test-utils";
 import type { Tab } from "../tabs/tabs.shared";
 import { TABS_LIST_CHANGED, TABS_UPDATED } from "../tabs/tabs.shared";
+import { WORKSPACES_DELETED } from "../workspaces/workspaces.shared";
 import feature, { start } from "./folders.main";
 import {
   FOLDERS_CHANGED,
@@ -18,6 +19,7 @@ import {
   FOLDERS_SET_ORDER,
   FOLDERS_TOGGLE,
   FOLDERS_TOGGLE_COLLAPSE,
+  type PersistedFolder,
 } from "./folders.shared";
 
 const WS_ID = "ws-1" as WorkspaceId;
@@ -333,6 +335,30 @@ describe("FOLDERS_REMOVE", () => {
     });
     expect(rootFolders.some((f) => f.id === childId)).toBe(true);
     expect(rootFolders.find((f) => f.id === childId)?.parentFolderId).toBeNull();
+  });
+});
+
+describe("WORKSPACES_DELETED", () => {
+  it("removes the deleted workspace's folders and keeps the others", async () => {
+    const { commands, events, dataStore } = setup();
+    await commands.send(FOLDERS_CREATE, { workspaceId: WS_ID });
+    const parent = (
+      await commands.send(FOLDERS_GET_FOR_LEVEL, { workspaceId: WS_ID, parentFolderId: null })
+    )[0];
+    await commands.send(FOLDERS_CREATE, { workspaceId: WS_ID, parentFolderId: parent?.id });
+    await commands.send(FOLDERS_CREATE, { workspaceId: WS2_ID });
+    const changed = vi.fn();
+    events.on(FOLDERS_CHANGED, changed);
+
+    events.emit(WORKSPACES_DELETED, { workspaceId: WS_ID });
+
+    const remaining = changed.mock.lastCall?.[0].folders;
+    expect(remaining).toHaveLength(1);
+    expect(remaining[0].workspaceId).toBe(WS2_ID);
+    await vi.waitFor(async () => {
+      const saved = await dataStore.collection<PersistedFolder>("folders").findMany({});
+      expect(saved.map((f) => f.workspaceId)).toEqual([WS2_ID]);
+    });
   });
 });
 

@@ -83,6 +83,9 @@ See also: `TabsFeature.specs.md` for details on the tab list UI (persistent vs e
 
 - Open the workspace editor in "Edit" mode.
 - Choose Delete and confirm.
+- The workspace's bookmarked tabs and folders are deleted with it. Its other tabs move to another
+  remaining workspace; pinned tabs stay pinned.
+- If a bookmarked tab's page asks before leaving and you stay, the workspace is not deleted.
 - If you deleted the currently active workspace, the app activates another remaining workspace.
 
 ### Sync a workspace
@@ -152,6 +155,5 @@ In the Sidebar workspace switcher:
 ## Unresolved Issues
 
 - **Ctrl-R conflict**: Ctrl-R is the universal "Reload page" shortcut in browsers. Overriding this is very likely to frustrate users. Consider a different shortcut for restore, or use a modifier (e.g. Ctrl-Shift-R).
-- **Workspace deletion and tabs**: What happens to the tabs in a deleted workspace? Are they moved to another workspace, closed, or lost?
 - **Workspace icons**: Where do workspace icons come from? An icon picker? Emoji? Custom images?
 - **Maximum workspaces**: Should there be a limit on the number of workspaces?

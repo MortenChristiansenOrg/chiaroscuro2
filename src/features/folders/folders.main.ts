@@ -7,6 +7,7 @@ import { PersistedMap } from "../../shared/persisted-map";
 import type { FolderId, TabId, WorkspaceId } from "../../shared/types";
 import type { Tab, TabsEvents } from "../tabs/tabs.shared";
 import { TABS_LIST_CHANGED, TABS_UPDATED } from "../tabs/tabs.shared";
+import { WORKSPACES_DELETED, type WorkspacesEvents } from "../workspaces/workspaces.shared";
 import {
   FOLDERS_CHANGED,
   FOLDERS_CREATE,
@@ -25,7 +26,9 @@ import {
 } from "./folders.shared";
 
 type AllCommands = FoldersCommands;
-type AllEvents = FoldersEvents & Pick<TabsEvents, typeof TABS_UPDATED | typeof TABS_LIST_CHANGED>;
+type AllEvents = FoldersEvents &
+  Pick<TabsEvents, typeof TABS_UPDATED | typeof TABS_LIST_CHANGED> &
+  Pick<WorkspacesEvents, typeof WORKSPACES_DELETED>;
 
 interface Deps {
   commands: CommandBus<AllCommands>;
@@ -118,6 +121,17 @@ export default defineFeature<Deps>({
     };
 
     _state.init({ folders, setFolderOrder: setFolderOrderFn, emitChanged });
+
+    // A workspace's folders go with it, like its bookmarks.
+    events.on(WORKSPACES_DELETED, ({ workspaceId }) => {
+      const removed = folders.values().filter((f) => f.workspaceId === workspaceId);
+      if (removed.length === 0) return;
+      for (const folder of removed) {
+        folders.delete(folder.id);
+        syncIds.delete(folder.id);
+      }
+      emitChanged();
+    });
 
     // ── Command handlers ───────────────────────────────────────────
 
