@@ -415,9 +415,11 @@ describe("workspaces commands", () => {
       const { commands, personal, closeTab } = await setupDelete((personal) => [
         makeTab({ id: "parent" as TabId, workspaceId: personal }),
       ]);
-      vi.mocked(hasSubTabs).mockImplementation((id) => id === "parent");
+      let subTabs = true;
+      vi.mocked(hasSubTabs).mockImplementation((id) => id === "parent" && subTabs);
       const closeSubTabs = vi.fn(async () => {
         if (stays) throw new Error("The user stayed on the page");
+        subTabs = false;
       });
       commands.handle(SUB_TABS_CLOSE_ALL, closeSubTabs);
 
@@ -426,6 +428,41 @@ describe("workspaces commands", () => {
       expect(closeSubTabs).toHaveBeenCalledWith({ parentTabId: "parent" });
       expect(closeTab).toHaveBeenCalledTimes(stays ? 0 : 1);
       expect(getWorkspace(personal) !== undefined).toBe(stays);
+    });
+
+    it("closes a sub-tab opened while the others closed", async () => {
+      const { commands, personal, closeTab } = await setupDelete((personal) => [
+        makeTab({ id: "parent" as TabId, workspaceId: personal }),
+      ]);
+      let open = 2;
+      vi.mocked(hasSubTabs).mockImplementation(() => open > 0);
+      const closeSubTabs = vi.fn(async () => {
+        open--;
+      });
+      commands.handle(SUB_TABS_CLOSE_ALL, closeSubTabs);
+
+      await commands.send(WORKSPACES_DELETE, { workspaceId: personal });
+
+      expect(closeSubTabs).toHaveBeenCalledTimes(2);
+      expect(closeTab).toHaveBeenCalledTimes(1);
+      expect(getWorkspace(personal)).toBeUndefined();
+    });
+
+    it("keeps a tab pinned while its sub-tabs closed", async () => {
+      const { commands, work, personal, tabs, closeTab } = await setupDelete((personal) => [
+        makeTab({ id: "parent" as TabId, workspaceId: personal }),
+      ]);
+      let subTabs = true;
+      vi.mocked(hasSubTabs).mockImplementation(() => subTabs);
+      commands.handle(SUB_TABS_CLOSE_ALL, async () => {
+        subTabs = false;
+        vi.mocked(isPinned).mockReturnValue(true);
+      });
+
+      await commands.send(WORKSPACES_DELETE, { workspaceId: personal });
+
+      expect(closeTab).not.toHaveBeenCalled();
+      expect(tabs).toEqual([expect.objectContaining({ id: "parent", workspaceId: work })]);
     });
 
     it("doesn't move a tab out of a workspace being deleted", async () => {

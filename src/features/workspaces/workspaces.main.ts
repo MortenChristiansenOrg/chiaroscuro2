@@ -311,19 +311,20 @@ export default defineFeature<Deps>({
         const tabs = inWorkspace().sort(
           (a, b) => Number(a.id === getActiveTabId()) - Number(b.id === getActiveTabId()),
         );
+        const stillHere = (id: TabId) => inWorkspace().some((t) => t.id === id);
         for (const { id } of tabs) {
-          // A tab pinned while an earlier page was asking stays.
-          if (!inWorkspace().some((t) => t.id === id)) continue;
           // A page the user stays on keeps its tab; the others still close. Sub-tabs close
-          // first, so one the user stays on keeps its tab here too.
-          if (hasSubTabs(id)) {
-            const stayed = await commands.send(SUB_TABS_CLOSE_ALL, { parentTabId: id }).then(
+          // first, also one opened meanwhile, so one the user stays on keeps its tab here too.
+          let stayed = false;
+          while (!stayed && stillHere(id) && hasSubTabs(id)) {
+            stayed = await commands.send(SUB_TABS_CLOSE_ALL, { parentTabId: id }).then(
               () => false,
               () => true,
             );
-            if (stayed) continue;
           }
-          await commands.send(TABS_CLOSE, { tabId: id }).catch(() => {});
+          // A tab pinned while a page was asking stays.
+          if (!stayed && stillHere(id))
+            await commands.send(TABS_CLOSE, { tabId: id }).catch(() => {});
         }
         // A page the user stayed on keeps the workspace. It stays unsynced, so the tabs that
         // did close aren't removed on other machines.

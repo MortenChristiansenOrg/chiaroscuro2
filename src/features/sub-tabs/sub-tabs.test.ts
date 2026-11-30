@@ -485,6 +485,27 @@ describe("keyboard focus in the sub-tab window", () => {
     expect(ctx.platform.returnFocusFromSubTabWindow).toHaveBeenCalledWith(parentId);
   });
 
+  it("reports the remaining stack when the user stays on a sub-tab while all close", async () => {
+    const ctx = setup();
+    const { tabId: parentId } = await createParentTab(ctx);
+    const lower = await ctx.commands.send(SUB_TABS_OPEN, {
+      parentTabId: parentId,
+      url: "https://child1.com",
+    });
+    await ctx.commands.send(SUB_TABS_OPEN, { parentTabId: parentId, url: "https://child2.com" });
+    vi.mocked(ctx.platform.closeTab).mockImplementation(async (tabId) => {
+      if (tabId === lower) throw new Error("The user stayed on the page");
+    });
+    const stacks: { stack: { id: string }[] }[] = [];
+    ctx.events.on(SUB_TABS_STACK_CHANGED, (e) => stacks.push(e));
+
+    await expect(
+      ctx.commands.send(SUB_TABS_CLOSE_ALL, { parentTabId: parentId }),
+    ).rejects.toThrow();
+
+    expect(stacks.at(-1)?.stack.map((st) => st.id)).toEqual([lower]);
+  });
+
   it("keeps focus in a promoted page once it is shown as a tab", async () => {
     const ctx = setup();
     const { tabId: parentId } = await createParentTab(ctx);
