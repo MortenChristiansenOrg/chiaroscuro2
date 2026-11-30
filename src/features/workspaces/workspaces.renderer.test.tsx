@@ -187,11 +187,21 @@ describe("WorkspaceEditor", () => {
 
     fireEvent.click(screen.getByText("Delete"));
 
-    expect(confirmSpy).toHaveBeenCalledWith(
-      'Delete workspace "Work" and its bookmarks? Its other tabs move to another workspace.',
-    );
+    expect(confirmSpy).toHaveBeenCalledWith('Delete workspace "Work" and all its tabs?');
     expect(mockSendCommand).toHaveBeenCalledWith("workspaces:delete", { workspaceId: "ws-1" });
     expect(onClose).toHaveBeenCalled();
+  });
+
+  it("delete says a synced workspace stops syncing first", () => {
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const ws = makeWorkspace({ id: "ws-1" as WorkspaceId, name: "Work", syncId: "key" });
+    render(<WorkspaceEditor workspace={ws} onClose={vi.fn()} />);
+
+    fireEvent.click(screen.getByText("Delete"));
+
+    expect(confirmSpy).toHaveBeenCalledWith(
+      'Delete workspace "Work" and all its tabs? It stops syncing first, so if you stay on a page that asks, the workspace is kept but no longer synced.',
+    );
   });
 
   it("delete does nothing when cancelled", () => {

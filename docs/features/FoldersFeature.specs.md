@@ -34,7 +34,7 @@ See also: `SidebarFeature.specs.md` for the panel that hosts the folder UI.
 - Creating a folder via `folders:create` adds a new empty folder named "New Folder" and triggers inline rename.
 - Creating a folder via `folders:toggle` wraps the target bookmarked tab in a new folder and triggers inline rename.
 - Removing a folder promotes its children (tabs and subfolders) to the removed folder's parent level; children are not deleted.
-- Deleting a workspace deletes its folders, along with its bookmarked tabs.
+- Deleting a workspace deletes its folders, along with its tabs.
 
 ### Folder display
 

@@ -563,8 +563,14 @@ export default defineFeature<Deps>({
         }
 
         const toClose = [...stack].reverse();
-        for (const st of toClose) {
-          await closeSubTab(parentTabId, st.id);
+        try {
+          for (const st of toClose) {
+            await closeSubTab(parentTabId, st.id);
+          }
+        } catch (error) {
+          // The user stayed on a page: the sub-tabs above it are gone.
+          emitStackChanged(parentTabId);
+          throw error;
         }
 
         if (getActiveTabId() === parentTabId) platform.hideSubTabWindowInstant();

@@ -7,6 +7,11 @@ import { featureState } from "../../shared/feature-state";
 import { logError } from "../../shared/log";
 import type { TabId, WindowId, WorkspaceId } from "../../shared/types";
 import { isPinned } from "../pinned-tabs/pinned-tabs.main";
+import {
+  SUB_TABS_CLOSE_ALL,
+  SUB_TABS_GET_STACK,
+  type SubTabsCommands,
+} from "../sub-tabs/sub-tabs.shared";
 import type { Tab, TabsCommands, TabsEvents } from "../tabs/tabs.shared";
 import {
   TABS_ACTIVATE,
@@ -15,7 +20,6 @@ import {
   TABS_NAVIGATE,
   TABS_SET_FOLDER_ID,
   TABS_SET_WORKSPACE,
-  TABS_TOGGLE_BOOKMARK,
   TABS_UPDATED,
 } from "../tabs/tabs.shared";
 import {
@@ -37,7 +41,9 @@ import {
   type WorkspacesEvents,
 } from "./workspaces.shared";
 
-type AllCommands = WorkspacesCommands & TabsCommands;
+type AllCommands = WorkspacesCommands &
+  TabsCommands &
+  Pick<SubTabsCommands, typeof SUB_TABS_CLOSE_ALL | typeof SUB_TABS_GET_STACK>;
 type AllEvents = WorkspacesEvents & Pick<TabsEvents, typeof TABS_UPDATED | typeof TABS_ACTIVATED>;
 
 interface Deps {
@@ -96,7 +102,7 @@ export default defineFeature<Deps>({
     const wsCollection: Collection<PersistedWorkspace> = dataStore.collection("workspaces");
     const workspaces = new Map<WorkspaceId, Workspace>();
     const originalUrls = new Map<TabId, string>();
-    // Workspaces whose tabs are leaving because they are being deleted.
+    // Workspaces whose tabs are closing because they are being deleted.
     const deleting = new Set<WorkspaceId>();
 
     function emitListChanged(): void {
@@ -280,11 +286,11 @@ export default defineFeature<Deps>({
       const defaultWs = [...workspaces.values()].find((w) => w.id !== workspaceId);
       if (!ws || !defaultWs) return; // Keep the last workspace
 
-      // Nothing moves into it or starts syncing it while its tabs leave.
+      // Nothing moves into or out of it, or starts syncing it, while its tabs close.
       deleting.add(workspaceId);
       try {
         // Stop syncing it first, and on disk (also when sync was just stopped), so a delete
-        // cut short, even by a restart, can't upload its closed bookmarks as removals.
+        // cut short, even by a restart, can't upload its closed tabs as removals.
         const { syncId } = ws;
         if (syncId) {
           delete ws.syncId;
@@ -301,29 +307,63 @@ export default defineFeature<Deps>({
           throw error;
         }
 
-        // Bookmarks belong to the workspace and go with it. A page the user chooses to stay
-        // on stays open as a temporary tab, so nothing in it is lost.
-        const isBookmark = (tab: Tab) => tab.bookmarked && !isPinned(tab.id);
-        // The shown one closes last: closing it shows the workspace's next tab, which would
-        // load and show each bookmark in turn.
-        const bookmarks = getTabsForWorkspace(workspaceId)
-          .filter(isBookmark)
-          .sort((a, b) => Number(a.id === getActiveTabId()) - Number(b.id === getActiveTabId()));
-        for (const { id } of bookmarks) {
-          // Pinned or moved while an earlier page was asking stays as it is.
-          const tab = getTabsForWorkspace(workspaceId).find((t) => t.id === id);
-          if (tab && isBookmark(tab))
+        // Its tabs go with it. Pinned tabs belong to every workspace and stay.
+        const inWorkspace = () => getTabsForWorkspace(workspaceId).filter((t) => !isPinned(t.id));
+        const stillHere = (id: TabId) => inWorkspace().some((t) => t.id === id);
+        async function close(id: TabId) {
+          // A page the user stays on keeps its tab; the others still close. Sub-tabs close
+          // first, also one opened meanwhile, so one the user stays on keeps its tab here too.
+          // Sub-tabs that can't be read or keep reopening keep the tab too.
+          const hasSubTabs = () =>
+            commands.send(SUB_TABS_GET_STACK, { parentTabId: id }).then(
+              (stack) => stack.length > 0,
+              () => true,
+            );
+          let stayed = false;
+          for (let pass = 0; !stayed; pass++) {
+            // Checked again after reading the stack: a tab pinned meanwhile keeps its sub-tabs.
+            if (!stillHere(id) || !(await hasSubTabs()) || !stillHere(id)) break;
+            stayed =
+              pass === 3 ||
+              (await commands.send(SUB_TABS_CLOSE_ALL, { parentTabId: id }).then(
+                () => false,
+                () => true,
+              ));
+          }
+          // A tab pinned while a page was asking stays.
+          if (!stayed && stillHere(id))
             await commands.send(TABS_CLOSE, { tabId: id }).catch(() => {});
         }
+        // Tabs opened while others close (say, by an extension) close too, a few rounds at
+        // most so one that keeps reopening can't hold the delete forever.
+        const tried = new Set<TabId>();
+        for (let round = 0; round < 3; round++) {
+          // The shown one closes last: closing it shows the workspace's next tab, which
+          // would load and show each tab in turn.
+          const tabs = inWorkspace()
+            .filter((t) => !tried.has(t.id))
+            .sort((a, b) => Number(a.id === getActiveTabId()) - Number(b.id === getActiveTabId()));
+          if (tabs.length === 0) break;
+          for (const { id } of tabs) {
+            tried.add(id);
+            await close(id);
+          }
+        }
+        // A page the user stayed on keeps the workspace. It stays unsynced, so the tabs that
+        // did close aren't removed on other machines.
+        if (inWorkspace().length > 0) {
+          if (syncId) {
+            events.emit(WORKSPACES_UPDATED, { workspace: ws });
+            emitListChanged();
+          }
+          return;
+        }
 
-        // Move the remaining tabs to the default workspace via command (avoids mutating
-        // external Tab objects). None keeps a place in the deleted workspace's folders.
+        // Pinned tabs show in every workspace; they only need an existing one.
         for (const tab of getTabsForWorkspace(workspaceId)) {
-          if (isBookmark(tab)) await commands.send(TABS_TOGGLE_BOOKMARK, { tabId: tab.id });
-          else if (tab.folderId)
+          if (tab.folderId)
             await commands.send(TABS_SET_FOLDER_ID, { tabId: tab.id, folderId: null });
           await commands.send(TABS_SET_WORKSPACE, { tabId: tab.id, workspaceId: defaultWs.id });
-          if (!defaultWs.activeTabId) defaultWs.activeTabId = tab.id;
         }
 
         workspaces.delete(workspaceId);
@@ -351,7 +391,8 @@ export default defineFeature<Deps>({
       if (!tabId || isPinned(tabId)) return;
 
       const currentWsId = getActiveWorkspaceId();
-      if (!currentWsId || currentWsId === targetWorkspaceId) return;
+      // A workspace being deleted closes its tabs; none moves out.
+      if (!currentWsId || currentWsId === targetWorkspaceId || deleting.has(currentWsId)) return;
 
       const allTabs = getTabsForWorkspace(currentWsId);
       const tab = allTabs.find((t) => t.id === tabId);

@@ -136,7 +136,14 @@ export function WorkspaceEditor({
   workspace,
   onClose,
 }: {
-  workspace?: { id: WorkspaceId; name: string; color: string; icon: string; privacyMode: boolean };
+  workspace?: {
+    id: WorkspaceId;
+    name: string;
+    color: string;
+    icon: string;
+    privacyMode: boolean;
+    syncId?: string;
+  };
   onClose: () => void;
 }) {
   const isNew = !workspace;
@@ -182,12 +189,10 @@ export function WorkspaceEditor({
 
   const handleDelete = () => {
     if (!workspace) return;
-    if (
-      !window.confirm(
-        `Delete workspace "${workspace.name}" and its bookmarks? Its other tabs move to another workspace.`,
-      )
-    )
-      return;
+    const question = `Delete workspace "${workspace.name}" and all its tabs?`;
+    const syncNote =
+      " It stops syncing first, so if you stay on a page that asks, the workspace is kept but no longer synced.";
+    if (!window.confirm(workspace.syncId ? question + syncNote : question)) return;
     sendCommand(WORKSPACES_DELETE, { workspaceId: workspace.id });
     onClose();
   };

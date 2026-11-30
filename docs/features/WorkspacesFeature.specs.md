@@ -83,10 +83,11 @@ See also: `TabsFeature.specs.md` for details on the tab list UI (persistent vs e
 
 - Open the workspace editor in "Edit" mode.
 - Choose Delete and confirm.
-- The workspace's bookmarked tabs and folders are deleted with it. Its other tabs move to another
-  remaining workspace; pinned tabs stay pinned.
-- If a bookmarked tab's page asks before leaving and you stay, that page moves to the other
-  workspace as a temporary tab; the workspace is still deleted.
+- All the workspace's tabs, bookmarked or not, and its folders are deleted with it. No tab moves
+  to another workspace. Pinned tabs show in every workspace and stay pinned.
+- If a page asks before leaving and you stay, that tab stays open and the workspace isn't
+  deleted. A synced workspace stops syncing, so the tabs that did close aren't removed on other
+  machines.
 - If you deleted the currently active workspace, the app activates another remaining workspace.
 
 ### Sync a workspace
