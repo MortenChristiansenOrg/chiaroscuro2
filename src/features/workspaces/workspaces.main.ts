@@ -162,10 +162,14 @@ export default defineFeature<Deps>({
 
     let pendingHideAllTabsTimer: ReturnType<typeof setTimeout> | null = null;
 
-    commands.handle(WORKSPACES_SWITCH, async (payload) => {
-      const { workspaceId } = payload;
+    // Nothing switches to a workspace being deleted, except to ask about one of its pages.
+    commands.handle(WORKSPACES_SWITCH, async ({ workspaceId }) => {
+      if (!deleting.has(workspaceId)) await switchWorkspace(workspaceId);
+    });
+
+    async function switchWorkspace(workspaceId: WorkspaceId): Promise<void> {
       const ws = workspaces.get(workspaceId);
-      if (!ws || deleting.has(workspaceId)) return;
+      if (!ws) return;
 
       const previousWsId = getActiveWorkspaceId() ?? null;
       if (previousWsId === workspaceId) return;
@@ -214,7 +218,7 @@ export default defineFeature<Deps>({
         previousWorkspaceId: previousWsId,
         workspaceName: ws.name,
       });
-    });
+    }
 
     commands.handle(WORKSPACES_CREATE, async (payload) => {
       const id = crypto.randomUUID() as WorkspaceId;
@@ -254,7 +258,8 @@ export default defineFeature<Deps>({
 
     commands.handle(WORKSPACES_SET_SYNCED, async ({ workspaceId, synced }) => {
       const ws = workspaces.get(workspaceId);
-      if (!ws || !!ws.syncId === synced) return;
+      // A workspace being deleted no longer syncs.
+      if (!ws || !!ws.syncId === synced || deleting.has(workspaceId)) return;
       // Each start syncs as a new workspace: one that stopped syncing may still be synced
       // elsewhere, and is no longer the same.
       if (synced) ws.syncId = crypto.randomUUID();
@@ -279,12 +284,20 @@ export default defineFeature<Deps>({
 
       // Stop syncing it first, and on disk, so a delete that is cut short (even by a restart)
       // can't be uploaded as bookmarks removed on other machines.
-      if (ws.syncId) {
+      const { syncId } = ws;
+      if (syncId) {
         delete ws.syncId;
         save(ws);
-        await dataStore.flush?.();
+        try {
+          await dataStore.flush?.();
+        } catch (error) {
+          // Still synced on disk: a retry must try again before closing anything.
+          ws.syncId = syncId;
+          save(ws);
+          throw error;
+        }
       }
-      // Nothing moves into it or shows it while its tabs leave.
+      // Nothing moves into it, switches to it or syncs it while its tabs leave.
       deleting.add(workspaceId);
       try {
         // Bookmarks belong to the workspace and go with it. A page the user chooses to stay
@@ -456,7 +469,7 @@ export default defineFeature<Deps>({
         remember(ws);
         if (ws.id !== getActiveWorkspaceId()) {
           ws.activeTabId = tabId;
-          await commands.send(WORKSPACES_SWITCH, { workspaceId: ws.id });
+          await switchWorkspace(ws.id);
         }
       }
       if (getActiveTabId() !== tabId) await commands.send(TABS_ACTIVATE, { tabId });
@@ -469,8 +482,7 @@ export default defineFeature<Deps>({
         // The page they were on is gone: stay on this one.
         if (!fromWorkspaceId || !workspaces.has(fromWorkspaceId)) return;
         if (fromTabId && !exists(fromTabId, fromWorkspaceId)) return;
-        if (fromWorkspaceId !== getActiveWorkspaceId())
-          await commands.send(WORKSPACES_SWITCH, { workspaceId: fromWorkspaceId });
+        if (fromWorkspaceId !== getActiveWorkspaceId()) await switchWorkspace(fromWorkspaceId);
         if (fromTabId && getActiveTabId() !== fromTabId)
           await commands.send(TABS_ACTIVATE, { tabId: fromTabId });
         for (const [ws, tab] of remembered) {
