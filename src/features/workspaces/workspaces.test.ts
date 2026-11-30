@@ -129,29 +129,6 @@ describe("workspaces commands", () => {
   });
 
   describe("WORKSPACES_SWITCH", () => {
-    it("keeps a tab shown right after switching to an empty workspace", async () => {
-      vi.useFakeTimers();
-      const { commands, events, platform, setActiveWsId } = setup();
-      const work = await commands.send(WORKSPACES_CREATE, {
-        name: "Work",
-        color: "blue",
-        icon: "W",
-      });
-      const empty = await commands.send(WORKSPACES_CREATE, {
-        name: "Empty",
-        color: "red",
-        icon: "E",
-      });
-      setActiveWsId(work);
-
-      await commands.send(WORKSPACES_SWITCH, { workspaceId: empty });
-      events.emit(TABS_ACTIVATED, { tabId: "shown" as TabId, previousTabId: null });
-      vi.runAllTimers();
-
-      expect(platform.hideAllTabs).not.toHaveBeenCalled();
-      vi.useRealTimers();
-    });
-
     it("hides all tabs, emits SWITCHED", async () => {
       vi.useFakeTimers();
       const { commands, events, platform, setActiveWsId } = setup();

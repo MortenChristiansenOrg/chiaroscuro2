@@ -141,17 +141,10 @@ export default defineFeature<Deps>({
       },
     });
 
-    let pendingHideAllTabsTimer: ReturnType<typeof setTimeout> | null = null;
-
     // Keep workspace activeTabId up-to-date on every non-pinned tab activation,
     // so the workspace always remembers the last workspace-local tab even if the
     // user later clicks a pinned tab before switching workspaces.
     events.on(TABS_ACTIVATED, ({ tabId }) => {
-      // A tab shown right after switching to an empty workspace must stay shown.
-      if (tabId && pendingHideAllTabsTimer !== null) {
-        clearTimeout(pendingHideAllTabsTimer);
-        pendingHideAllTabsTimer = null;
-      }
       const wsId = getActiveWorkspaceId();
       if (!wsId || !tabId) return;
       if (isPinned(tabId)) return;
@@ -166,6 +159,8 @@ export default defineFeature<Deps>({
       if (tab.bookmarked && tab.fixedUrl) originalUrls.set(tab.id, tab.fixedUrl);
       else if (tab.bookmarked && !originalUrls.has(tab.id)) originalUrls.set(tab.id, tab.url);
     });
+
+    let pendingHideAllTabsTimer: ReturnType<typeof setTimeout> | null = null;
 
     commands.handle(WORKSPACES_SWITCH, async (payload) => {
       const { workspaceId } = payload;
