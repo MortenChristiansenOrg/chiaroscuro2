@@ -320,7 +320,9 @@ export default defineFeature<Deps>({
               () => true,
             );
           let stayed = false;
-          for (let pass = 0; !stayed && stillHere(id) && (await hasSubTabs()); pass++) {
+          for (let pass = 0; !stayed; pass++) {
+            // Checked again after reading the stack: a tab pinned meanwhile keeps its sub-tabs.
+            if (!stillHere(id) || !(await hasSubTabs()) || !stillHere(id)) break;
             stayed =
               pass === 3 ||
               (await commands.send(SUB_TABS_CLOSE_ALL, { parentTabId: id }).then(

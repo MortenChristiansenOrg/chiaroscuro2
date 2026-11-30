@@ -451,6 +451,25 @@ describe("workspaces commands", () => {
       expect(getWorkspace(personal)).toBeUndefined();
     });
 
+    it("doesn't close the sub-tabs of a tab pinned while its stack was read", async () => {
+      const { commands, personal } = await setupDelete((personal) => [
+        makeTab({ id: "parent" as TabId, workspaceId: personal }),
+      ]);
+      commands.unhandle(SUB_TABS_GET_STACK);
+      commands.handle(SUB_TABS_GET_STACK, async ({ parentTabId }) => {
+        vi.mocked(isPinned).mockReturnValue(true);
+        return [
+          { id: "sub-tab" as TabId, parentTabId, url: "", title: "", favicon: "", loading: false },
+        ];
+      });
+      const closeSubTabs = vi.fn(async () => {});
+      commands.handle(SUB_TABS_CLOSE_ALL, closeSubTabs);
+
+      await commands.send(WORKSPACES_DELETE, { workspaceId: personal });
+
+      expect(closeSubTabs).not.toHaveBeenCalled();
+    });
+
     it("keeps a tab whose sub-tabs keep reopening", async () => {
       const { commands, personal, closeTab } = await setupDelete((personal) => [
         makeTab({ id: "parent" as TabId, workspaceId: personal }),
