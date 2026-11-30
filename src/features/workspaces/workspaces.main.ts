@@ -7,8 +7,11 @@ import { featureState } from "../../shared/feature-state";
 import { logError } from "../../shared/log";
 import type { TabId, WindowId, WorkspaceId } from "../../shared/types";
 import { isPinned } from "../pinned-tabs/pinned-tabs.main";
-import { hasSubTabs } from "../sub-tabs/sub-tabs.main";
-import { SUB_TABS_CLOSE_ALL, type SubTabsCommands } from "../sub-tabs/sub-tabs.shared";
+import {
+  SUB_TABS_CLOSE_ALL,
+  SUB_TABS_GET_STACK,
+  type SubTabsCommands,
+} from "../sub-tabs/sub-tabs.shared";
 import type { Tab, TabsCommands, TabsEvents } from "../tabs/tabs.shared";
 import {
   TABS_ACTIVATE,
@@ -40,7 +43,7 @@ import {
 
 type AllCommands = WorkspacesCommands &
   TabsCommands &
-  Pick<SubTabsCommands, typeof SUB_TABS_CLOSE_ALL>;
+  Pick<SubTabsCommands, typeof SUB_TABS_CLOSE_ALL | typeof SUB_TABS_GET_STACK>;
 type AllEvents = WorkspacesEvents & Pick<TabsEvents, typeof TABS_UPDATED | typeof TABS_ACTIVATED>;
 
 interface Deps {
@@ -310,12 +313,20 @@ export default defineFeature<Deps>({
         async function close(id: TabId) {
           // A page the user stays on keeps its tab; the others still close. Sub-tabs close
           // first, also one opened meanwhile, so one the user stays on keeps its tab here too.
-          let stayed = false;
-          while (!stayed && stillHere(id) && hasSubTabs(id)) {
-            stayed = await commands.send(SUB_TABS_CLOSE_ALL, { parentTabId: id }).then(
-              () => false,
+          // Sub-tabs that can't be read or keep reopening keep the tab too.
+          const hasSubTabs = () =>
+            commands.send(SUB_TABS_GET_STACK, { parentTabId: id }).then(
+              (stack) => stack.length > 0,
               () => true,
             );
+          let stayed = false;
+          for (let pass = 0; !stayed && stillHere(id) && (await hasSubTabs()); pass++) {
+            stayed =
+              pass === 3 ||
+              (await commands.send(SUB_TABS_CLOSE_ALL, { parentTabId: id }).then(
+                () => false,
+                () => true,
+              ));
           }
           // A tab pinned while a page was asking stays.
           if (!stayed && stillHere(id))

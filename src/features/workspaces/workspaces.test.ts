@@ -15,13 +15,8 @@ vi.mock("../pinned-tabs/pinned-tabs.main", () => ({
   isPinned: vi.fn(() => false),
 }));
 
-vi.mock("../sub-tabs/sub-tabs.main", () => ({
-  hasSubTabs: vi.fn(() => false),
-}));
-
 import { isPinned } from "../pinned-tabs/pinned-tabs.main";
-import { hasSubTabs } from "../sub-tabs/sub-tabs.main";
-import { SUB_TABS_CLOSE_ALL } from "../sub-tabs/sub-tabs.shared";
+import { SUB_TABS_CLOSE_ALL, SUB_TABS_GET_STACK } from "../sub-tabs/sub-tabs.shared";
 import { getTabsForWorkspace } from "../tabs/tabs.main";
 import {
   TABS_ACTIVATE,
@@ -53,6 +48,9 @@ import {
 
 const WIN_ID = "win-1" as WindowId;
 
+/** Whether a tab has sub-tabs, as the sub-tab stack command reports it. */
+const hasSubTabs = vi.fn((_tabId: TabId) => false);
+
 type AllCommands = Parameters<typeof feature.register>[0] extends { commands: CommandBus<infer C> }
   ? C
   : never;
@@ -72,6 +70,11 @@ function setup(platformOverrides = {}) {
   commands.handle(TABS_ACTIVATE, async () => {});
   commands.handle(TABS_NAVIGATE, async () => {});
   commands.handle(TABS_SET_WORKSPACE, async () => {});
+  commands.handle(SUB_TABS_GET_STACK, ({ parentTabId }) =>
+    hasSubTabs(parentTabId)
+      ? [{ id: "sub-tab", parentTabId, url: "", title: "", favicon: "", loading: false }]
+      : [],
+  );
 
   const deps = {
     commands,
@@ -109,7 +112,7 @@ describe("workspaces commands", () => {
   beforeEach(() => {
     (getTabsForWorkspace as ReturnType<typeof vi.fn>).mockReturnValue([]);
     vi.mocked(isPinned).mockReturnValue(false);
-    vi.mocked(hasSubTabs).mockReturnValue(false);
+    hasSubTabs.mockReturnValue(false);
   });
 
   describe("WORKSPACES_CREATE", () => {
@@ -416,7 +419,7 @@ describe("workspaces commands", () => {
         makeTab({ id: "parent" as TabId, workspaceId: personal }),
       ]);
       let subTabs = true;
-      vi.mocked(hasSubTabs).mockImplementation((id) => id === "parent" && subTabs);
+      hasSubTabs.mockImplementation((id) => id === "parent" && subTabs);
       const closeSubTabs = vi.fn(async () => {
         if (stays) throw new Error("The user stayed on the page");
         subTabs = false;
@@ -435,7 +438,7 @@ describe("workspaces commands", () => {
         makeTab({ id: "parent" as TabId, workspaceId: personal }),
       ]);
       let open = 2;
-      vi.mocked(hasSubTabs).mockImplementation(() => open > 0);
+      hasSubTabs.mockImplementation(() => open > 0);
       const closeSubTabs = vi.fn(async () => {
         open--;
       });
@@ -448,12 +451,27 @@ describe("workspaces commands", () => {
       expect(getWorkspace(personal)).toBeUndefined();
     });
 
+    it("keeps a tab whose sub-tabs keep reopening", async () => {
+      const { commands, personal, closeTab } = await setupDelete((personal) => [
+        makeTab({ id: "parent" as TabId, workspaceId: personal }),
+      ]);
+      hasSubTabs.mockReturnValue(true);
+      const closeSubTabs = vi.fn(async () => {});
+      commands.handle(SUB_TABS_CLOSE_ALL, closeSubTabs);
+
+      await commands.send(WORKSPACES_DELETE, { workspaceId: personal });
+
+      expect(closeSubTabs).toHaveBeenCalledTimes(3);
+      expect(closeTab).not.toHaveBeenCalled();
+      expect(getWorkspace(personal)).toBeDefined();
+    });
+
     it("keeps a tab pinned while its sub-tabs closed", async () => {
       const { commands, work, personal, tabs, closeTab } = await setupDelete((personal) => [
         makeTab({ id: "parent" as TabId, workspaceId: personal }),
       ]);
       let subTabs = true;
-      vi.mocked(hasSubTabs).mockImplementation(() => subTabs);
+      hasSubTabs.mockImplementation(() => subTabs);
       commands.handle(SUB_TABS_CLOSE_ALL, async () => {
         subTabs = false;
         vi.mocked(isPinned).mockReturnValue(true);
