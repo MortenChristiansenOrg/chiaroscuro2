@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TabId, WorkspaceId } from "../../shared/types";
 import { makePinnedTab, makeTab, makeWorkspace } from "../../test-utils";
@@ -315,6 +315,47 @@ describe("SidebarPanel", () => {
       fireEvent.dragStart(tabEl as Element, { dataTransfer: new DataTransfer() });
       // During drag, group class is removed from tab items
       expect(tabEl.classList.contains("group")).toBe(false);
+    });
+
+    function renderTwoTabs() {
+      setStores({
+        tabs: [
+          makeTab({ id: "t1" as TabId, title: "First", order: 0 }),
+          makeTab({ id: "t2" as TabId, title: "Second", order: 1 }),
+        ],
+      });
+      render(<SidebarPanel />);
+      const tab = (id: string) => document.querySelector(`[data-tab-id='${id}']`) as HTMLElement;
+      return { tab };
+    }
+
+    it("shows tabs' hover styles again on the next click after a drag whose end was lost", () => {
+      const { tab } = renderTwoTabs();
+      fireEvent.dragStart(tab("t1"), { dataTransfer: new DataTransfer() });
+      expect(tab("t1").classList.contains("group")).toBe(false);
+
+      act(() => fireEvent.mouseDown(document));
+
+      expect(tab("t1").classList.contains("group")).toBe(true);
+      expect(tab("t2").classList.contains("group")).toBe(true);
+    });
+
+    it.each([
+      ["the earlier source", (tab: (id: string) => HTMLElement) => tab("t1")],
+      [
+        "a child of the new source",
+        (tab: (id: string) => HTMLElement) => tab("t2").firstElementChild as HTMLElement,
+      ],
+    ])("keeps a new drag going when a late dragend arrives from %s", (_, staleSource) => {
+      const { tab } = renderTwoTabs();
+      const stale = staleSource(tab);
+      fireEvent.dragStart(stale, { dataTransfer: new DataTransfer() });
+      act(() => fireEvent.mouseDown(document));
+
+      fireEvent.dragStart(tab("t2"), { dataTransfer: new DataTransfer() });
+      act(() => fireEvent.dragEnd(stale));
+
+      expect(tab("t1").classList.contains("group")).toBe(false);
     });
   });
 });

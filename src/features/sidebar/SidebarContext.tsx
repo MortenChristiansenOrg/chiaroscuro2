@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef } from "react";
+import { createContext, useContext, useEffect, useEffectEvent, useRef } from "react";
 import type { ContextMenuItem } from "../../renderer/src/components/ContextMenu";
 import type { FolderId, TabId } from "../../shared/types";
 
@@ -42,28 +42,61 @@ export function SidebarDragProvider({
   const lastFolderSwapTimeRef = useRef(0);
   const onBeforeReorderRef = useRef<() => void>(() => {});
 
-  // Safety net: when React repositions the drag source DOM node mid-drag
-  // (cross-section reorder), Chrome loses track of it and never fires dragend.
-  // Listen for drop (which does fire) + dragend + Escape as fallbacks.
+  // Detaches the dragend listener from the current drag's source. Every drag
+  // end runs it, so a late dragend from an earlier drag's source can't end the
+  // next one.
+  const releaseDragSourceRef = useRef<(() => void) | null>(null);
+  const endDrag = useEffectEvent(() => {
+    releaseDragSourceRef.current?.();
+    releaseDragSourceRef.current = null;
+    onDragEnd();
+    dragTabIdRef.current = null;
+    dragFolderIdRef.current = null;
+  });
+
+  // dragend goes to the drag source. When React repositions that DOM node
+  // mid-drag (cross-section reorder), Chrome fires dragend on the detached node,
+  // so it never bubbles to the document. Listen on the source node itself.
+  useEffect(() => {
+    const onDragStart = (e: DragEvent) => {
+      releaseDragSourceRef.current?.();
+      releaseDragSourceRef.current = null;
+      const source = e.target;
+      if (!source) return;
+      const onSourceDragEnd = (ev: Event) => {
+        // A descendant's dragend (from an earlier drag of, say, a favicon) bubbles here too.
+        if (ev.target === source) endDrag();
+      };
+      source.addEventListener("dragend", onSourceDragEnd);
+      releaseDragSourceRef.current = () => source.removeEventListener("dragend", onSourceDragEnd);
+    };
+    document.addEventListener("dragstart", onDragStart, true);
+    return () => {
+      document.removeEventListener("dragstart", onDragStart, true);
+      releaseDragSourceRef.current?.();
+      releaseDragSourceRef.current = null;
+    };
+  }, []);
+
+  // Safety net in case the source's dragend is lost anyway: end the drag on a
+  // drop here, on Escape, or on the next click, since none can happen during a
+  // drag. Mouse movement is no signal: Chromium can send hover updates without
+  // a pressed button while a drag runs.
   useEffect(() => {
     if (!isDragging) return;
-    const reset = () => {
-      onDragEnd();
-      dragTabIdRef.current = null;
-      dragFolderIdRef.current = null;
-    };
+    const onEnd = () => endDrag();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") reset();
+      if (e.key === "Escape") endDrag();
     };
-    document.addEventListener("dragend", reset);
-    document.addEventListener("drop", reset);
+    document.addEventListener("drop", onEnd);
     document.addEventListener("keydown", onKey);
+    document.addEventListener("mousedown", onEnd);
     return () => {
-      document.removeEventListener("dragend", reset);
-      document.removeEventListener("drop", reset);
+      document.removeEventListener("drop", onEnd);
       document.removeEventListener("keydown", onKey);
+      document.removeEventListener("mousedown", onEnd);
     };
-  }, [isDragging, onDragEnd]);
+  }, [isDragging]);
 
   const value: SidebarDragContextType = {
     dragTabIdRef,
