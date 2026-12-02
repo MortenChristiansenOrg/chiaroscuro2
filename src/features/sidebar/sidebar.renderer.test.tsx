@@ -1,9 +1,11 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ContextMenuItem } from "../../renderer/src/components/ContextMenu";
 import type { TabId, WorkspaceId } from "../../shared/types";
 import { makeTab } from "../../test-utils";
 import { useWorkspacesStore } from "../workspaces/workspaces.store";
+import { SectionDropZone } from "./SectionDropZone";
 import type { SidebarDragContextType } from "./SidebarContext";
 import { SidebarDragProvider, useSidebarDrag } from "./SidebarContext";
 import { TabItem } from "./TabItem";
@@ -534,6 +536,46 @@ describe("TabItem", () => {
       expect(ctxRefs.dragTabIdRef.current).toBeNull();
     });
 
+    function StatefulSidebar() {
+      const [isDragging, setIsDragging] = useState(false);
+      return (
+        <SidebarDragProvider isDragging={isDragging} onDragEnd={() => setIsDragging(false)}>
+          <RefCapture />
+          <div
+            onDragStart={(e) => {
+              if (!e.defaultPrevented) setIsDragging(true);
+            }}
+          >
+            <TabItem {...defaultProps()} />
+          </div>
+        </SidebarDragProvider>
+      );
+    }
+
+    it.each([
+      ["the mouse moves", () => fireEvent.mouseMove(document, { buttons: 0 })],
+      [
+        "the detached source reports dragend",
+        () => getTabEl().dispatchEvent(new Event("dragend", { bubbles: false })),
+      ],
+    ])("shows the close button on hover again when %s after a lost drag end", (_, fire) => {
+      render(<StatefulSidebar />);
+      fireEvent.dragStart(getTabEl(), { dataTransfer: new DataTransfer() });
+      expect(getTabEl().classList.contains("group")).toBe(false);
+      expect(ctxRefs.dragTabIdRef.current).not.toBeNull();
+
+      act(fire);
+
+      expect(getTabEl().classList.contains("group")).toBe(true);
+      expect(getCloseButton().className).toContain("group-hover:opacity-100");
+      expect(ctxRefs.dragTabIdRef.current).toBeNull();
+      expect(ctxRefs.dragFolderIdRef.current).toBeNull();
+
+      // A later drag still starts normally
+      fireEvent.dragStart(getTabEl(), { dataTransfer: new DataTransfer() });
+      expect(getTabEl().classList.contains("group")).toBe(false);
+    });
+
     it("keeps the drag going while the mouse moves with a button held", () => {
       const onDragEnd = vi.fn();
       render(
@@ -550,5 +592,31 @@ describe("TabItem", () => {
       expect(getTabEl().style.background).toBe("");
       expect(getTabEl().style.boxShadow).toBe("");
     });
+  });
+});
+
+describe("SectionDropZone", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  function renderZone(isDragging: boolean) {
+    return (
+      <SidebarDragProvider isDragging={isDragging} onDragEnd={vi.fn()}>
+        <SectionDropZone targetBookmarked={true} />
+      </SidebarDragProvider>
+    );
+  }
+
+  it("drops its highlight when a drag ends without leaving or dropping on it", () => {
+    const { container, rerender } = render(renderZone(true));
+    const zone = () => container.firstElementChild as HTMLElement;
+    fireEvent.dragOver(zone(), { dataTransfer: new DataTransfer() });
+    expect(zone().style.height).toBe("32px");
+
+    rerender(renderZone(false));
+    rerender(renderZone(true));
+
+    expect(zone().style.height).toBe("24px");
   });
 });

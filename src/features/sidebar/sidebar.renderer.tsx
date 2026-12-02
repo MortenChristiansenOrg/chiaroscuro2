@@ -308,7 +308,9 @@ export function SidebarPanel() {
           <nav
             aria-label="Sidebar"
             className="flex flex-col overflow-hidden h-full flex-1"
-            onDragStart={() => setIsDragging(true)}
+            onDragStart={(e) => {
+              if (!e.defaultPrevented) setIsDragging(true);
+            }}
             onDragEnd={handleDragEnd}
             onContextMenu={handleSidebarContextMenu}
             onMouseDown={(e) => {

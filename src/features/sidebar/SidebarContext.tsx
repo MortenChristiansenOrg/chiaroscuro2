@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef } from "react";
+import { createContext, useContext, useEffect, useEffectEvent, useRef } from "react";
 import type { ContextMenuItem } from "../../renderer/src/components/ContextMenu";
 import type { FolderId, TabId } from "../../shared/types";
 
@@ -42,13 +42,28 @@ export function SidebarDragProvider({
   const lastFolderSwapTimeRef = useRef(0);
   const onBeforeReorderRef = useRef<() => void>(() => {});
 
-  // Safety net: when React repositions the drag source DOM node mid-drag
-  // (cross-section reorder), Chrome loses track of it and never fires dragend.
-  // A drop outside this document (on a page, or outside the window) fires no
-  // drop here either, which would leave every tab without hover styles or its
-  // close button. Listen for drop + dragend + Escape, and treat any mouse
-  // activity without a held button as the end of the drag, since the browser
-  // sends no mouse events while a drag is in progress.
+  // When React repositions the drag source DOM node mid-drag (cross-section
+  // reorder), Chrome fires dragend on the detached node, so it never bubbles to
+  // the document. Listen on the source node itself.
+  const endDrag = useEffectEvent(() => {
+    onDragEnd();
+    dragTabIdRef.current = null;
+    dragFolderIdRef.current = null;
+  });
+  useEffect(() => {
+    const onDragEnded = () => endDrag();
+    const onDragStart = (e: DragEvent) => {
+      e.target?.addEventListener("dragend", onDragEnded, { once: true });
+    };
+    document.addEventListener("dragstart", onDragStart, true);
+    return () => document.removeEventListener("dragstart", onDragStart, true);
+  }, []);
+
+  // Safety net for drags whose end never reaches this document: a drop outside
+  // it (on a page, or outside the window) fires no drop here, which would leave
+  // every tab without hover styles or its close button. Listen for drop +
+  // dragend + Escape, and treat any mouse activity without a held button as the
+  // end of the drag, since the browser sends no mouse events during a drag.
   useEffect(() => {
     if (!isDragging) return;
     const reset = () => {

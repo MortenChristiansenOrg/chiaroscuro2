@@ -28,6 +28,9 @@ export function SectionDropZone({
 }) {
   const { isDragging: visible, dragTabIdRef, dragFolderIdRef, onBeforeReorder } = useSidebarDrag();
   const [over, setOver] = useState(false);
+  // A drag can end without this zone seeing dragleave or drop; don't carry the highlight into
+  // the next drag.
+  if (!visible && over) setOver(false);
   return (
     <div
       style={{
