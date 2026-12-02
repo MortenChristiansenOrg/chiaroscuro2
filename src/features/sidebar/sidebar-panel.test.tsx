@@ -329,12 +329,12 @@ describe("SidebarPanel", () => {
       return { tab };
     }
 
-    it("shows tabs' hover styles again when the mouse moves after a drag whose end was lost", () => {
+    it("shows tabs' hover styles again on the next click after a drag whose end was lost", () => {
       const { tab } = renderTwoTabs();
       fireEvent.dragStart(tab("t1"), { dataTransfer: new DataTransfer() });
       expect(tab("t1").classList.contains("group")).toBe(false);
 
-      act(() => fireEvent.mouseMove(document, { buttons: 0 }));
+      act(() => fireEvent.mouseDown(document));
 
       expect(tab("t1").classList.contains("group")).toBe(true);
       expect(tab("t2").classList.contains("group")).toBe(true);
@@ -350,7 +350,7 @@ describe("SidebarPanel", () => {
       const { tab } = renderTwoTabs();
       const stale = staleSource(tab);
       fireEvent.dragStart(stale, { dataTransfer: new DataTransfer() });
-      act(() => fireEvent.mouseMove(document, { buttons: 0 }));
+      act(() => fireEvent.mouseDown(document));
 
       fireEvent.dragStart(tab("t2"), { dataTransfer: new DataTransfer() });
       act(() => fireEvent.dragEnd(stale));

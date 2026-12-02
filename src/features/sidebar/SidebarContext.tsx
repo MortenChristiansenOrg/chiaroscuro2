@@ -78,28 +78,22 @@ export function SidebarDragProvider({
     };
   }, []);
 
-  // Safety net for drags whose end never reaches the source: a drop outside
-  // this document (on a page, or outside the window) fires no drop here, which
-  // would leave every tab without hover styles or its close button. Listen for
-  // drop + Escape, and treat any mouse activity without a held button as the
-  // end of the drag, since the browser sends no mouse events during a drag.
+  // Safety net in case the source's dragend is lost anyway: end the drag on a
+  // drop here, on Escape, or on the next click, since none can happen during a
+  // drag. Mouse movement is no signal: Chromium can send hover updates without
+  // a pressed button while a drag runs.
   useEffect(() => {
     if (!isDragging) return;
     const onEnd = () => endDrag();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") endDrag();
     };
-    const onMouseMove = (e: MouseEvent) => {
-      if (e.buttons === 0) endDrag();
-    };
     document.addEventListener("drop", onEnd);
     document.addEventListener("keydown", onKey);
-    document.addEventListener("mousemove", onMouseMove);
     document.addEventListener("mousedown", onEnd);
     return () => {
       document.removeEventListener("drop", onEnd);
       document.removeEventListener("keydown", onKey);
-      document.removeEventListener("mousemove", onMouseMove);
       document.removeEventListener("mousedown", onEnd);
     };
   }, [isDragging]);

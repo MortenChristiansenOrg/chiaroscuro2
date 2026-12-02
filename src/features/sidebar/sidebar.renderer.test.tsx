@@ -520,7 +520,6 @@ describe("TabItem", () => {
       ["the source's dragend", () => fireEvent.dragEnd(getTabEl())],
       ["drop", () => fireEvent.drop(document)],
       ["Escape", () => fireEvent.keyDown(document, { key: "Escape" })],
-      ["mouse moving with no button held", () => fireEvent.mouseMove(document, { buttons: 0 })],
       ["mouse press", () => fireEvent.mouseDown(document)],
     ])("ends a drag that never reported its end on %s", (_, fire) => {
       const onDragEnd = vi.fn();
@@ -564,13 +563,13 @@ describe("TabItem", () => {
       expect(ctxRefs.dragFolderIdRef.current).toBeNull();
     }
 
-    it("shows the close button on hover again when the mouse moves after a lost drag end", () => {
+    it("shows the close button on hover again after a click following a lost drag end", () => {
       render(<StatefulSidebar />);
       fireEvent.dragStart(getTabEl(), { dataTransfer: new DataTransfer() });
       expect(getTabEl().classList.contains("group")).toBe(false);
       expect(ctxRefs.dragTabIdRef.current).not.toBeNull();
 
-      act(() => fireEvent.mouseMove(document, { buttons: 0 }));
+      act(() => fireEvent.mouseDown(document));
       expectDragEnded();
 
       // A later drag still starts normally
@@ -597,7 +596,7 @@ describe("TabItem", () => {
       const oldSource = getTabEl();
       fireEvent.dragStart(oldSource, { dataTransfer: new DataTransfer() });
       rerender(<StatefulSidebar tabKey="b" />);
-      act(() => fireEvent.mouseMove(document, { buttons: 0 }));
+      act(() => fireEvent.mouseDown(document));
 
       fireEvent.dragStart(getTabEl(), { dataTransfer: new DataTransfer() });
       act(() => {
@@ -612,7 +611,7 @@ describe("TabItem", () => {
       render(<StatefulSidebar />);
       const [first, second] = document.querySelectorAll<HTMLElement>("[data-tab-id]");
       fireEvent.dragStart(first!, { dataTransfer: new DataTransfer() });
-      act(() => fireEvent.mouseMove(document, { buttons: 0 }));
+      act(() => fireEvent.mouseDown(document));
 
       fireEvent.dragStart(second!, { dataTransfer: new DataTransfer() });
       act(() => fireEvent.dragEnd(first!));
@@ -621,13 +620,15 @@ describe("TabItem", () => {
       expect(ctxRefs.dragTabIdRef.current).toBe("tab-2");
     });
 
-    it("keeps the drag going while the mouse moves with a button held", () => {
+    it("keeps the drag going while the mouse moves, even without a button held", () => {
       const onDragEnd = vi.fn();
       render(
         <SidebarDragProvider isDragging={true} onDragEnd={onDragEnd}>
           <TabItem {...defaultProps()} />
         </SidebarDragProvider>,
       );
+      // Chromium can send hover updates without buttons while a drag runs
+      fireEvent.mouseMove(document, { buttons: 0 });
       fireEvent.mouseMove(document, { buttons: 1 });
       expect(onDragEnd).not.toHaveBeenCalled();
     });
