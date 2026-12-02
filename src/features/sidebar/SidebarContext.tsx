@@ -42,73 +42,64 @@ export function SidebarDragProvider({
   const lastFolderSwapTimeRef = useRef(0);
   const onBeforeReorderRef = useRef<() => void>(() => {});
 
-  // The element the current drag started from. Ending a drag clears it, so a
-  // late dragend from an earlier drag's source can't end the next one.
-  const dragSourceRef = useRef<EventTarget | null>(null);
-  const endDragFromSource = useEffectEvent(() => {
-    dragSourceRef.current = null;
+  // Detaches the dragend listener from the current drag's source. Every drag
+  // end runs it, so a late dragend from an earlier drag's source can't end the
+  // next one.
+  const releaseDragSourceRef = useRef<(() => void) | null>(null);
+  const endDrag = useEffectEvent(() => {
+    releaseDragSourceRef.current?.();
+    releaseDragSourceRef.current = null;
     onDragEnd();
     dragTabIdRef.current = null;
     dragFolderIdRef.current = null;
   });
 
-  // When React repositions the drag source DOM node mid-drag (cross-section
-  // reorder), Chrome fires dragend on the detached node, so it never bubbles to
-  // the document. Listen on the source node itself.
+  // dragend goes to the drag source. When React repositions that DOM node
+  // mid-drag (cross-section reorder), Chrome fires dragend on the detached node,
+  // so it never bubbles to the document. Listen on the source node itself.
   useEffect(() => {
-    const onSourceDragEnd = (e: Event) => {
-      e.currentTarget?.removeEventListener("dragend", onSourceDragEnd);
-      if (e.currentTarget === dragSourceRef.current) endDragFromSource();
-    };
-    const forgetSource = () => {
-      dragSourceRef.current?.removeEventListener("dragend", onSourceDragEnd);
-      dragSourceRef.current = null;
-    };
     const onDragStart = (e: DragEvent) => {
-      forgetSource();
-      if (!e.target) return;
-      dragSourceRef.current = e.target;
-      e.target.addEventListener("dragend", onSourceDragEnd);
+      releaseDragSourceRef.current?.();
+      releaseDragSourceRef.current = null;
+      const source = e.target;
+      if (!source) return;
+      const onSourceDragEnd = () => endDrag();
+      source.addEventListener("dragend", onSourceDragEnd);
+      releaseDragSourceRef.current = () => source.removeEventListener("dragend", onSourceDragEnd);
     };
     document.addEventListener("dragstart", onDragStart, true);
     return () => {
       document.removeEventListener("dragstart", onDragStart, true);
-      forgetSource();
+      releaseDragSourceRef.current?.();
+      releaseDragSourceRef.current = null;
     };
   }, []);
 
-  // Safety net for drags whose end never reaches this document: a drop outside
-  // it (on a page, or outside the window) fires no drop here, which would leave
-  // every tab without hover styles or its close button. Listen for drop +
-  // dragend + Escape, and treat any mouse activity without a held button as the
+  // Safety net for drags whose end never reaches the source: a drop outside
+  // this document (on a page, or outside the window) fires no drop here, which
+  // would leave every tab without hover styles or its close button. Listen for
+  // drop + Escape, and treat any mouse activity without a held button as the
   // end of the drag, since the browser sends no mouse events during a drag.
   useEffect(() => {
     if (!isDragging) return;
-    const reset = () => {
-      dragSourceRef.current = null;
-      onDragEnd();
-      dragTabIdRef.current = null;
-      dragFolderIdRef.current = null;
-    };
+    const onEnd = () => endDrag();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") reset();
+      if (e.key === "Escape") endDrag();
     };
     const onMouseMove = (e: MouseEvent) => {
-      if (e.buttons === 0) reset();
+      if (e.buttons === 0) endDrag();
     };
-    document.addEventListener("dragend", reset);
-    document.addEventListener("drop", reset);
+    document.addEventListener("drop", onEnd);
     document.addEventListener("keydown", onKey);
     document.addEventListener("mousemove", onMouseMove);
-    document.addEventListener("mousedown", reset);
+    document.addEventListener("mousedown", onEnd);
     return () => {
-      document.removeEventListener("dragend", reset);
-      document.removeEventListener("drop", reset);
+      document.removeEventListener("drop", onEnd);
       document.removeEventListener("keydown", onKey);
       document.removeEventListener("mousemove", onMouseMove);
-      document.removeEventListener("mousedown", reset);
+      document.removeEventListener("mousedown", onEnd);
     };
-  }, [isDragging, onDragEnd]);
+  }, [isDragging]);
 
   const value: SidebarDragContextType = {
     dragTabIdRef,

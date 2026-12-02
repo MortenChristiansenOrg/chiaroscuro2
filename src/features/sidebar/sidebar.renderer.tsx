@@ -311,7 +311,6 @@ export function SidebarPanel() {
             onDragStart={(e) => {
               if (!e.defaultPrevented) setIsDragging(true);
             }}
-            onDragEnd={handleDragEnd}
             onContextMenu={handleSidebarContextMenu}
             onMouseDown={(e) => {
               // Prevent sidebar elements from receiving focus on click.

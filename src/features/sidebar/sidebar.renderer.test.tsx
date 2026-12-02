@@ -517,7 +517,7 @@ describe("TabItem", () => {
     });
 
     it.each([
-      ["dragend", () => fireEvent.dragEnd(document)],
+      ["the source's dragend", () => fireEvent.dragEnd(getTabEl())],
       ["drop", () => fireEvent.drop(document)],
       ["Escape", () => fireEvent.keyDown(document, { key: "Escape" })],
       ["mouse moving with no button held", () => fireEvent.mouseMove(document, { buttons: 0 })],
@@ -530,7 +530,8 @@ describe("TabItem", () => {
           <TabItem {...defaultProps()} />
         </SidebarDragProvider>,
       );
-      ctxRefs.dragTabIdRef.current = "tab-1" as TabId;
+      fireEvent.dragStart(getTabEl(), { dataTransfer: new DataTransfer() });
+      expect(ctxRefs.dragTabIdRef.current).toBe("tab-1");
       fire();
       expect(onDragEnd).toHaveBeenCalledOnce();
       expect(ctxRefs.dragTabIdRef.current).toBeNull();
@@ -548,6 +549,9 @@ describe("TabItem", () => {
             }}
           >
             <TabItem key={tabKey} {...defaultProps()} />
+            <TabItem
+              {...defaultProps({ tab: makeTab({ id: "tab-2" as TabId, title: "Other" }) })}
+            />
           </div>
         </SidebarDragProvider>
       );
@@ -555,7 +559,7 @@ describe("TabItem", () => {
 
     function expectDragEnded() {
       expect(getTabEl().classList.contains("group")).toBe(true);
-      expect(getCloseButton().className).toContain("group-hover:opacity-100");
+      expect(getTabEl().querySelector("button")?.className).toContain("group-hover:opacity-100");
       expect(ctxRefs.dragTabIdRef.current).toBeNull();
       expect(ctxRefs.dragFolderIdRef.current).toBeNull();
     }
@@ -602,6 +606,19 @@ describe("TabItem", () => {
 
       expect(getTabEl().classList.contains("group")).toBe(false);
       expect(ctxRefs.dragTabIdRef.current).not.toBeNull();
+    });
+
+    it("ignores a late dragend from a still attached source of a drag that already ended", () => {
+      render(<StatefulSidebar />);
+      const [first, second] = document.querySelectorAll<HTMLElement>("[data-tab-id]");
+      fireEvent.dragStart(first!, { dataTransfer: new DataTransfer() });
+      act(() => fireEvent.mouseMove(document, { buttons: 0 }));
+
+      fireEvent.dragStart(second!, { dataTransfer: new DataTransfer() });
+      act(() => fireEvent.dragEnd(first!));
+
+      expect(getTabEl().classList.contains("group")).toBe(false);
+      expect(ctxRefs.dragTabIdRef.current).toBe("tab-2");
     });
 
     it("keeps the drag going while the mouse moves with a button held", () => {
