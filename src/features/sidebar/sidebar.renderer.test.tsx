@@ -536,7 +536,8 @@ describe("TabItem", () => {
       expect(ctxRefs.dragTabIdRef.current).toBeNull();
     });
 
-    function StatefulSidebar() {
+    /** Remounting the tab under a new key detaches its old DOM node, as a cross-section move does. */
+    function StatefulSidebar({ tabKey = "a" }: { tabKey?: string }) {
       const [isDragging, setIsDragging] = useState(false);
       return (
         <SidebarDragProvider isDragging={isDragging} onDragEnd={() => setIsDragging(false)}>
@@ -546,34 +547,61 @@ describe("TabItem", () => {
               if (!e.defaultPrevented) setIsDragging(true);
             }}
           >
-            <TabItem {...defaultProps()} />
+            <TabItem key={tabKey} {...defaultProps()} />
           </div>
         </SidebarDragProvider>
       );
     }
 
-    it.each([
-      ["the mouse moves", () => fireEvent.mouseMove(document, { buttons: 0 })],
-      [
-        "the detached source reports dragend",
-        () => getTabEl().dispatchEvent(new Event("dragend", { bubbles: false })),
-      ],
-    ])("shows the close button on hover again when %s after a lost drag end", (_, fire) => {
+    function expectDragEnded() {
+      expect(getTabEl().classList.contains("group")).toBe(true);
+      expect(getCloseButton().className).toContain("group-hover:opacity-100");
+      expect(ctxRefs.dragTabIdRef.current).toBeNull();
+      expect(ctxRefs.dragFolderIdRef.current).toBeNull();
+    }
+
+    it("shows the close button on hover again when the mouse moves after a lost drag end", () => {
       render(<StatefulSidebar />);
       fireEvent.dragStart(getTabEl(), { dataTransfer: new DataTransfer() });
       expect(getTabEl().classList.contains("group")).toBe(false);
       expect(ctxRefs.dragTabIdRef.current).not.toBeNull();
 
-      act(fire);
-
-      expect(getTabEl().classList.contains("group")).toBe(true);
-      expect(getCloseButton().className).toContain("group-hover:opacity-100");
-      expect(ctxRefs.dragTabIdRef.current).toBeNull();
-      expect(ctxRefs.dragFolderIdRef.current).toBeNull();
+      act(() => fireEvent.mouseMove(document, { buttons: 0 }));
+      expectDragEnded();
 
       // A later drag still starts normally
       fireEvent.dragStart(getTabEl(), { dataTransfer: new DataTransfer() });
       expect(getTabEl().classList.contains("group")).toBe(false);
+    });
+
+    it("ends the drag when a source detached mid-drag reports dragend", () => {
+      const { rerender } = render(<StatefulSidebar />);
+      const source = getTabEl();
+      fireEvent.dragStart(source, { dataTransfer: new DataTransfer() });
+      rerender(<StatefulSidebar tabKey="b" />);
+      expect(source.isConnected).toBe(false);
+      expect(getTabEl().classList.contains("group")).toBe(false);
+
+      act(() => {
+        source.dispatchEvent(new Event("dragend", { bubbles: true }));
+      });
+      expectDragEnded();
+    });
+
+    it("ignores a late dragend from the source of a drag that already ended", () => {
+      const { rerender } = render(<StatefulSidebar />);
+      const oldSource = getTabEl();
+      fireEvent.dragStart(oldSource, { dataTransfer: new DataTransfer() });
+      rerender(<StatefulSidebar tabKey="b" />);
+      act(() => fireEvent.mouseMove(document, { buttons: 0 }));
+
+      fireEvent.dragStart(getTabEl(), { dataTransfer: new DataTransfer() });
+      act(() => {
+        oldSource.dispatchEvent(new Event("dragend", { bubbles: true }));
+      });
+
+      expect(getTabEl().classList.contains("group")).toBe(false);
+      expect(ctxRefs.dragTabIdRef.current).not.toBeNull();
     });
 
     it("keeps the drag going while the mouse moves with a button held", () => {

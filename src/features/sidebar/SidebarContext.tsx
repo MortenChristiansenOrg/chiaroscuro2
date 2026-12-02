@@ -42,21 +42,39 @@ export function SidebarDragProvider({
   const lastFolderSwapTimeRef = useRef(0);
   const onBeforeReorderRef = useRef<() => void>(() => {});
 
-  // When React repositions the drag source DOM node mid-drag (cross-section
-  // reorder), Chrome fires dragend on the detached node, so it never bubbles to
-  // the document. Listen on the source node itself.
-  const endDrag = useEffectEvent(() => {
+  // The element the current drag started from. Ending a drag clears it, so a
+  // late dragend from an earlier drag's source can't end the next one.
+  const dragSourceRef = useRef<EventTarget | null>(null);
+  const endDragFromSource = useEffectEvent(() => {
+    dragSourceRef.current = null;
     onDragEnd();
     dragTabIdRef.current = null;
     dragFolderIdRef.current = null;
   });
+
+  // When React repositions the drag source DOM node mid-drag (cross-section
+  // reorder), Chrome fires dragend on the detached node, so it never bubbles to
+  // the document. Listen on the source node itself.
   useEffect(() => {
-    const onDragEnded = () => endDrag();
+    const onSourceDragEnd = (e: Event) => {
+      e.currentTarget?.removeEventListener("dragend", onSourceDragEnd);
+      if (e.currentTarget === dragSourceRef.current) endDragFromSource();
+    };
+    const forgetSource = () => {
+      dragSourceRef.current?.removeEventListener("dragend", onSourceDragEnd);
+      dragSourceRef.current = null;
+    };
     const onDragStart = (e: DragEvent) => {
-      e.target?.addEventListener("dragend", onDragEnded, { once: true });
+      forgetSource();
+      if (!e.target) return;
+      dragSourceRef.current = e.target;
+      e.target.addEventListener("dragend", onSourceDragEnd);
     };
     document.addEventListener("dragstart", onDragStart, true);
-    return () => document.removeEventListener("dragstart", onDragStart, true);
+    return () => {
+      document.removeEventListener("dragstart", onDragStart, true);
+      forgetSource();
+    };
   }, []);
 
   // Safety net for drags whose end never reaches this document: a drop outside
@@ -67,6 +85,7 @@ export function SidebarDragProvider({
   useEffect(() => {
     if (!isDragging) return;
     const reset = () => {
+      dragSourceRef.current = null;
       onDragEnd();
       dragTabIdRef.current = null;
       dragFolderIdRef.current = null;
