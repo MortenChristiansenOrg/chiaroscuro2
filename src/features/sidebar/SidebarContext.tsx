@@ -44,7 +44,11 @@ export function SidebarDragProvider({
 
   // Safety net: when React repositions the drag source DOM node mid-drag
   // (cross-section reorder), Chrome loses track of it and never fires dragend.
-  // Listen for drop (which does fire) + dragend + Escape as fallbacks.
+  // A drop outside this document (on a page, or outside the window) fires no
+  // drop here either, which would leave every tab without hover styles or its
+  // close button. Listen for drop + dragend + Escape, and treat any mouse
+  // activity without a held button as the end of the drag, since the browser
+  // sends no mouse events while a drag is in progress.
   useEffect(() => {
     if (!isDragging) return;
     const reset = () => {
@@ -55,13 +59,20 @@ export function SidebarDragProvider({
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") reset();
     };
+    const onMouseMove = (e: MouseEvent) => {
+      if (e.buttons === 0) reset();
+    };
     document.addEventListener("dragend", reset);
     document.addEventListener("drop", reset);
     document.addEventListener("keydown", onKey);
+    document.addEventListener("mousemove", onMouseMove);
+    document.addEventListener("mousedown", reset);
     return () => {
       document.removeEventListener("dragend", reset);
       document.removeEventListener("drop", reset);
       document.removeEventListener("keydown", onKey);
+      document.removeEventListener("mousemove", onMouseMove);
+      document.removeEventListener("mousedown", reset);
     };
   }, [isDragging, onDragEnd]);
 

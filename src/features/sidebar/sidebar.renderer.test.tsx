@@ -514,6 +514,37 @@ describe("TabItem", () => {
       expect(getTabEl().style.zIndex).toBe("");
     });
 
+    it.each([
+      ["dragend", () => fireEvent.dragEnd(document)],
+      ["drop", () => fireEvent.drop(document)],
+      ["Escape", () => fireEvent.keyDown(document, { key: "Escape" })],
+      ["mouse moving with no button held", () => fireEvent.mouseMove(document, { buttons: 0 })],
+      ["mouse press", () => fireEvent.mouseDown(document)],
+    ])("ends a drag that never reported its end on %s", (_, fire) => {
+      const onDragEnd = vi.fn();
+      render(
+        <SidebarDragProvider isDragging={true} onDragEnd={onDragEnd}>
+          <RefCapture />
+          <TabItem {...defaultProps()} />
+        </SidebarDragProvider>,
+      );
+      ctxRefs.dragTabIdRef.current = "tab-1" as TabId;
+      fire();
+      expect(onDragEnd).toHaveBeenCalledOnce();
+      expect(ctxRefs.dragTabIdRef.current).toBeNull();
+    });
+
+    it("keeps the drag going while the mouse moves with a button held", () => {
+      const onDragEnd = vi.fn();
+      render(
+        <SidebarDragProvider isDragging={true} onDragEnd={onDragEnd}>
+          <TabItem {...defaultProps()} />
+        </SidebarDragProvider>,
+      );
+      fireEvent.mouseMove(document, { buttons: 1 });
+      expect(onDragEnd).not.toHaveBeenCalled();
+    });
+
     it("non-active, non-dragged tab during drag has no special background", () => {
       renderWithDrag(defaultProps({ isActive: false, isDragged: false }), { isDragging: true });
       expect(getTabEl().style.background).toBe("");
