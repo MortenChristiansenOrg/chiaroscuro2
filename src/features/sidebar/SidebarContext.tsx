@@ -63,7 +63,10 @@ export function SidebarDragProvider({
       releaseDragSourceRef.current = null;
       const source = e.target;
       if (!source) return;
-      const onSourceDragEnd = () => endDrag();
+      const onSourceDragEnd = (ev: Event) => {
+        // A descendant's dragend (from an earlier drag of, say, a favicon) bubbles here too.
+        if (ev.target === source) endDrag();
+      };
       source.addEventListener("dragend", onSourceDragEnd);
       releaseDragSourceRef.current = () => source.removeEventListener("dragend", onSourceDragEnd);
     };
