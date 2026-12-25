@@ -52,6 +52,18 @@ import { DomainPermissionSyncControl } from "@features/permissions/permission-sy
 - **Can't sync**: addresses that aren't plain hostnames (such as `[::1]`) show a disabled select and explain that only plain hostnames sync.
 - **Save failure**: inline `role="alert"`; the select shows the saved choice.
 
+The select is the shared settings select, so its states match every other settings select:
+
+| State | Background | Text | Border | Other |
+|---|---|---|---|---|
+| Default | `--background` | `--foreground`, `--text-sm` | `--input` | `--radius-sm`, min width 12rem |
+| Hover / active / pressed | unchanged | unchanged | unchanged | native select behavior |
+| Selected | unchanged | the chosen option's text | unchanged | — |
+| Disabled (saving, can't sync) | unchanged | unchanged | unchanged | native disabled appearance, default cursor |
+| Focus-visible | unchanged | unchanged | unchanged | no outline (shared settings select style) |
+
+No shadow in any state.
+
 ## Behavior
 
 Choosing sends `permissions:set-domain-sync` (`sync: true`, `false`, or `null` for Use Settings). The select reflects `permissions:sync-changed`, including changes to the setting made in Settings.

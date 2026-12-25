@@ -36,7 +36,18 @@ import { PermissionSyncSwitch } from "@features/permissions/permission-sync.rend
 
 ## States
 
-On, Off, and saving (`busy`). The visible text says On or Off.
+On, Off, and saving (`busy`). The visible text says On or Off. On and Off are the switch's selected and unselected states; there is no separate disabled state, since saving keeps the switch focusable.
+
+| State | Background | Text | Border | Other |
+|---|---|---|---|---|
+| Default (Off) | `--background` | `--muted-foreground` | `--input` | `toggle-off` icon |
+| Selected (On) | accent at 12% | `--foreground` | accent at 30% | `toggle-on` icon |
+| Hover | as above, brightness 110% | unchanged | unchanged | pointer cursor, `--duration-fast` `--ease-out` |
+| Active / pressed | as above, brightness 90% | unchanged | unchanged | — |
+| Saving (`busy`) | unchanged | unchanged | unchanged | 0.5 opacity, default cursor, no hover brightness |
+| Focus-visible | unchanged | unchanged | unchanged | 2px `--ring` outline, 2px offset |
+
+No shadow in any state.
 
 ## Keyboard & Focus
 
