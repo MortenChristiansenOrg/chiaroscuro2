@@ -147,6 +147,11 @@ export class SyncEngine {
   /** Service items this machine doesn't sync, per namespace, as of the last run. */
   private readonly available = new Map<string, Map<string, JsonValue>>();
   private stopped = false;
+  /**
+   * Items whose history `forgetUntracked` dropped during the current operation. A request or
+   * apply already under way when that happened mustn't record them again.
+   */
+  private readonly dropped = new Set<string>();
   /** Local items as the last run read them (JSON; `null` when absent), by id. */
   private lastRead: Map<string, string> | undefined;
   /** Changes to history so far, and how many of them are saved. */
@@ -210,6 +215,7 @@ export class SyncEngine {
       for (const id of [...Object.keys(this.state.records), ...this.issues.keys()]) {
         if (!id.startsWith(prefix) || this.tracks(source, id.slice(prefix.length))) continue;
         if (id in this.state.records) forgot = true;
+        this.dropped.add(id);
         this.forget(id);
         this.clear(id);
       }
@@ -279,6 +285,7 @@ export class SyncEngine {
    * they haven't changed, as when the user asks, in case the service's limits changed.
    */
   async run(options: { retryRefused?: boolean } = {}): Promise<void> {
+    this.dropped.clear();
     try {
       if (options.retryRefused) this.refused.clear();
       await this.checkHistory();
@@ -435,6 +442,7 @@ export class SyncEngine {
    * locally, which creates the item, and remember it as synced.
    */
   async add(namespace: string, key: string): Promise<void> {
+    this.dropped.clear();
     const { source } = this.locate(`${namespace}/${key}`);
     const id = `${namespace}/${key}`;
     if ((await this.currentMarker()) !== this.state.marker)
@@ -467,6 +475,7 @@ export class SyncEngine {
     keep: "this-machine" | "other-machine",
     version: string,
   ): Promise<void> {
+    this.dropped.clear();
     const seen = this.conflicts.get(id);
     if (!seen) throw new Error("This conflict was already resolved.");
     const changed = () => new Error("It changed again while you were choosing. Review it again.");
@@ -752,6 +761,8 @@ export class SyncEngine {
 
   private record(id: string, revision: number, base: JsonValue | null, remote: string) {
     this.guard();
+    // Stopped syncing while this operation waited: syncing it again starts like a first sync.
+    if (this.dropped.has(id)) return;
     const current = this.state.records[id];
     if (
       current?.revision === revision &&
