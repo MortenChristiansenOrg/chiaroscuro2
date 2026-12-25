@@ -3,10 +3,13 @@ import { defineCommand } from "../../bus/contract";
 import {
   PERMISSIONS_GET_DOMAIN,
   PERMISSIONS_GET_GLOBAL,
+  PERMISSIONS_GET_SYNC,
   PERMISSIONS_RESET_GLOBAL,
   PERMISSIONS_REVOKE,
   PERMISSIONS_SET,
+  PERMISSIONS_SET_DOMAIN_SYNC,
   PERMISSIONS_SET_GLOBAL,
+  PERMISSIONS_SET_SYNC,
 } from "./permissions.shared";
 
 export const PermissionDecisionSchema = z.union([z.literal("allow"), z.literal("deny")]);
@@ -34,7 +37,45 @@ export const GlobalPermissionsSchema = z.strictObject({
   availablePermissions: z.array(z.string()),
 });
 
+export const PermissionSyncSettingsSchema = z.strictObject({
+  global: z.boolean(),
+  domains: z.boolean(),
+  overrides: z.record(z.string(), z.boolean()),
+});
+
 export const commandContracts = {
+  [PERMISSIONS_GET_SYNC]: defineCommand(z.strictObject({}), PermissionSyncSettingsSchema, {
+    description:
+      "Read which permission choices sync with other machines, including per-domain overrides.",
+    examples: [{}],
+    sideEffects: [],
+  }),
+  [PERMISSIONS_SET_SYNC]: defineCommand(
+    z.strictObject({ global: z.boolean().optional(), domains: z.boolean().optional() }),
+    z.undefined(),
+    {
+      description:
+        "Turn syncing of global permission choices or domain permission decisions on or off on this machine.",
+      examples: [{ global: true }, { domains: false }],
+      sideEffects: [
+        "Saves the setting on this machine",
+        "While connected to Sync, starts or stops syncing those permission choices",
+      ],
+    },
+  ),
+  [PERMISSIONS_SET_DOMAIN_SYNC]: defineCommand(
+    z.strictObject({ domain: z.string().min(1), sync: z.boolean().nullable() }),
+    z.undefined(),
+    {
+      description:
+        "Override the domain permissions sync setting for one domain on this machine; null follows the setting.",
+      examples: [
+        { domain: "example.com", sync: false },
+        { domain: "example.com", sync: null },
+      ],
+      sideEffects: ["Saves the override on this machine"],
+    },
+  ),
   [PERMISSIONS_GET_GLOBAL]: defineCommand(z.strictObject({}), GlobalPermissionsSchema, {
     description: "Read global permission choices and the permission catalog.",
     examples: [{}],

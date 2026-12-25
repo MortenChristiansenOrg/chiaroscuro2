@@ -48,7 +48,7 @@ export const commandContracts = {
       ],
       sideEffects: [
         "Saves the key encrypted on this machine",
-        "Uploads and downloads domain styles, navigation rules and website scripts",
+        "Uploads and downloads domain styles, navigation rules, website scripts, synced workspaces and permission choices set to sync",
       ],
     },
   ),

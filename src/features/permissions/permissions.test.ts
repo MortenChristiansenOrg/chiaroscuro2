@@ -10,11 +10,15 @@ import {
   PERMISSIONS_CHANGED,
   PERMISSIONS_GET_DOMAIN,
   PERMISSIONS_GET_GLOBAL,
+  PERMISSIONS_GET_SYNC,
   PERMISSIONS_GLOBAL_CHANGED,
   PERMISSIONS_RESET_GLOBAL,
   PERMISSIONS_REVOKE,
   PERMISSIONS_SET,
+  PERMISSIONS_SET_DOMAIN_SYNC,
   PERMISSIONS_SET_GLOBAL,
+  PERMISSIONS_SET_SYNC,
+  PERMISSIONS_SYNC_CHANGED,
   type PermissionsCommands,
   type PermissionsEvents,
 } from "./permissions.shared";
@@ -830,5 +834,70 @@ describe("global device and ambiguous media checks", () => {
     expect(permissionCheckHandler?.("tab-1" as TabId, "media", "https://meet.com", {})).toBe(false);
     await commands.send(PERMISSIONS_SET_GLOBAL, { permission: "microphone", decision: "allow" });
     expect(permissionCheckHandler?.("tab-1" as TabId, "media", "https://meet.com", {})).toBe(true);
+  });
+});
+
+describe("permission sync settings", () => {
+  afterEach(cleanup);
+
+  it("syncs nothing by default", async () => {
+    const { commands } = setup();
+    expect(await commands.send(PERMISSIONS_GET_SYNC, {})).toEqual({
+      global: false,
+      domains: false,
+      overrides: {},
+    });
+  });
+
+  it("saves each setting on this machine and announces the change", async () => {
+    const { commands, events, dataStore } = setup();
+    const changed = vi.fn();
+    events.on(PERMISSIONS_SYNC_CHANGED, changed);
+    await commands.send(PERMISSIONS_SET_SYNC, { global: true });
+    await commands.send(PERMISSIONS_SET_SYNC, { domains: true });
+    await commands.send(PERMISSIONS_SET_SYNC, { global: false });
+    const expected = { global: false, domains: true, overrides: {} };
+    expect(await commands.send(PERMISSIONS_GET_SYNC, {})).toEqual(expected);
+    expect(await dataStore.getSetting("permissions-sync")).toEqual(expected);
+    expect(changed).toHaveBeenCalledTimes(3);
+    expect(changed).toHaveBeenLastCalledWith(expected);
+  });
+
+  it("doesn't announce a setting that didn't change", async () => {
+    const { commands, events } = setup();
+    const changed = vi.fn();
+    events.on(PERMISSIONS_SYNC_CHANGED, changed);
+    await commands.send(PERMISSIONS_SET_SYNC, { global: false });
+    expect(changed).not.toHaveBeenCalled();
+  });
+
+  it("sets and removes a domain's override", async () => {
+    const { commands, dataStore } = setup();
+    await commands.send(PERMISSIONS_SET_DOMAIN_SYNC, { domain: "example.com", sync: false });
+    await commands.send(PERMISSIONS_SET_DOMAIN_SYNC, { domain: "other.org", sync: true });
+    expect((await commands.send(PERMISSIONS_GET_SYNC, {})).overrides).toEqual({
+      "example.com": false,
+      "other.org": true,
+    });
+    await commands.send(PERMISSIONS_SET_DOMAIN_SYNC, { domain: "example.com", sync: null });
+    expect(await dataStore.getSetting("permissions-sync")).toEqual({
+      global: false,
+      domains: false,
+      overrides: { "other.org": true },
+    });
+  });
+
+  it("keeps the settings across restarts", async () => {
+    const first = setup();
+    await first.commands.send(PERMISSIONS_SET_SYNC, { domains: true });
+    await first.commands.send(PERMISSIONS_SET_DOMAIN_SYNC, { domain: "example.com", sync: false });
+    cleanup();
+    const second = setup();
+    await feature.start?.({ ...second.deps, dataStore: first.dataStore });
+    expect(await second.commands.send(PERMISSIONS_GET_SYNC, {})).toEqual({
+      global: false,
+      domains: true,
+      overrides: { "example.com": false },
+    });
   });
 });

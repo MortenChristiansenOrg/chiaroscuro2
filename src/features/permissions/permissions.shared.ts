@@ -4,6 +4,7 @@ import type {
   commandContracts,
   DomainPermissionsSchema,
   PermissionDecisionSchema,
+  PermissionSyncSettingsSchema,
   PermissionsGetDomainPayloadSchema,
   PermissionsRevokePayloadSchema,
   PermissionsSetPayloadSchema,
@@ -18,6 +19,11 @@ export const PERMISSIONS_GET_GLOBAL = "permissions:get-global";
 export const PERMISSIONS_SET_GLOBAL = "permissions:set-global";
 export const PERMISSIONS_RESET_GLOBAL = "permissions:reset-global";
 export const PERMISSIONS_GLOBAL_CHANGED = "permissions:global-changed";
+
+export const PERMISSIONS_GET_SYNC = "permissions:get-sync";
+export const PERMISSIONS_SET_SYNC = "permissions:set-sync";
+export const PERMISSIONS_SET_DOMAIN_SYNC = "permissions:set-domain-sync";
+export const PERMISSIONS_SYNC_CHANGED = "permissions:sync-changed";
 
 export const PERMISSIONS_CHANGED = "permissions:changed" as const;
 
@@ -48,8 +54,41 @@ export type GlobalPermissions = {
   availablePermissions: string[];
 };
 
+/**
+ * Which permission choices sync with the user's other machines. Local to this machine: never
+ * synced itself. `overrides` holds domains whose choice differs from `domains` (true = sync).
+ */
+export type PermissionSyncSettings = z.infer<typeof PermissionSyncSettingsSchema>;
+
+export const DEFAULT_PERMISSION_SYNC_SETTINGS: PermissionSyncSettings = {
+  global: false,
+  domains: false,
+  overrides: {},
+};
+
+/** Whether a domain's permission decisions sync: its override, or else the domain setting. */
+export function domainPermissionsSync(settings: PermissionSyncSettings, domain: string): boolean {
+  return Object.hasOwn(settings.overrides, domain)
+    ? settings.overrides[domain] === true
+    : settings.domains;
+}
+
+/**
+ * Whether a domain is a plain hostname, as domain settings accept: only those sync. Addresses
+ * such as `[::1]` stay on each machine.
+ */
+export function isPlainHostname(domain: string): boolean {
+  if (!domain || domain !== domain.trim().toLowerCase() || /[\s/\\:@?#]/.test(domain)) return false;
+  try {
+    return new URL(`https://${domain}`).hostname === domain;
+  } catch {
+    return false;
+  }
+}
+
 export type PermissionsEvents = {
   [PERMISSIONS_GLOBAL_CHANGED]: GlobalPermissions;
+  [PERMISSIONS_SYNC_CHANGED]: PermissionSyncSettings;
   [PERMISSIONS_CHANGED]: PermissionsChangedEvent;
 };
 

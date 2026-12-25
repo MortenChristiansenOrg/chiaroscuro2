@@ -94,6 +94,10 @@ import sidebar from "../features/sidebar/sidebar.main";
 import type { SidebarCommands, SidebarEvents } from "../features/sidebar/sidebar.shared";
 import subTabs, { getSubTabSnapshot } from "../features/sub-tabs/sub-tabs.main";
 import type { SubTabsCommands, SubTabsEvents } from "../features/sub-tabs/sub-tabs.shared";
+import {
+  domainPermissionSource,
+  globalPermissionSource,
+} from "../features/sync/permission-sources.main";
 import { domainCustomizationSource, domainScriptSource } from "../features/sync/sources.main";
 import sync from "../features/sync/sync.main";
 import type { SyncCommands, SyncEvents } from "../features/sync/sync.shared";
@@ -482,6 +486,8 @@ if (gotLock) {
         domainCustomizationSource,
         domainScriptSource,
         createWorkspaceSource({ dataStore }),
+        globalPermissionSource,
+        domainPermissionSource,
       ],
       localDataUnreadable: () => dataStore.settingsUnreadable?.() ?? false,
       acknowledgeLocalDataUnreadable: () => dataStore.acknowledgeSettingsUnreadable?.(),
@@ -612,11 +618,12 @@ if (gotLock) {
       downloads.start?.(deps);
       await startTabCustomization({ ...deps, getTab, isPinned });
       // After the data it syncs has loaded.
+      // Before sync, so its first run reads saved permission choices.
+      await permissions.start?.(deps);
       await sync.start?.();
       terminal.start?.(deps);
       await startLocalWebApp(deps);
       await externalLink.start?.(deps);
-      await permissions.start?.(deps);
       await extensions.start?.(deps);
       if (isAutomation)
         Object.assign((globalThis as unknown as { __testHooks: object }).__testHooks, {

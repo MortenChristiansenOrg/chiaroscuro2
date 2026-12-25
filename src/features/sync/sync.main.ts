@@ -15,6 +15,12 @@ import {
 } from "../domain-scripts/domain-scripts.shared";
 import { FOLDERS_CHANGED, type FoldersEvents } from "../folders/folders.shared";
 import {
+  PERMISSIONS_CHANGED,
+  PERMISSIONS_GLOBAL_CHANGED,
+  PERMISSIONS_SYNC_CHANGED,
+  type PermissionsEvents,
+} from "../permissions/permissions.shared";
+import {
   TAB_CUSTOMIZATION_CHANGED,
   type TabCustomizationEvents,
 } from "../tab-customization/tab-customization.shared";
@@ -43,6 +49,10 @@ type AllEvents = SyncEvents &
   Pick<DomainCssEvents, typeof DOMAIN_CSS_CHANGED | typeof DOMAIN_NAVIGATION_CHANGED> &
   Pick<DomainScriptsEvents, typeof DOMAIN_SCRIPTS_CHANGED> &
   Pick<FoldersEvents, typeof FOLDERS_CHANGED> &
+  Pick<
+    PermissionsEvents,
+    typeof PERMISSIONS_CHANGED | typeof PERMISSIONS_GLOBAL_CHANGED | typeof PERMISSIONS_SYNC_CHANGED
+  > &
   Pick<TabCustomizationEvents, typeof TAB_CUSTOMIZATION_CHANGED> &
   Pick<TabsEvents, typeof TABS_LIST_CHANGED | typeof TABS_UPDATED> &
   Pick<WorkspacesEvents, typeof WORKSPACES_LIST_CHANGED>;
@@ -301,6 +311,10 @@ export default defineFeature<SyncDeps, void>({
       TABS_LIST_CHANGED,
       TABS_UPDATED,
       WORKSPACES_LIST_CHANGED,
+      // Permission choices, and turning their sync on for some of them.
+      PERMISSIONS_CHANGED,
+      PERMISSIONS_GLOBAL_CHANGED,
+      PERMISSIONS_SYNC_CHANGED,
     ] as const)
       subscriptions.push(events.on(name, syncSoon));
 
