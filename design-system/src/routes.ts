@@ -295,6 +295,24 @@ export const routes: Route[] = [
     component: lazy(() => import("./pages/components/global-permission-row.mdx")),
   },
   {
+    path: "/components/permission-sync-controls",
+    title: "Permission Sync Controls",
+    group: "Components",
+    component: lazy(() => import("./pages/components/permission-sync-controls.mdx")),
+  },
+  {
+    path: "/components/permission-sync-switch",
+    title: "Permission Sync Switch",
+    group: "Components",
+    component: lazy(() => import("./pages/components/permission-sync-switch.mdx")),
+  },
+  {
+    path: "/components/domain-permission-sync-control",
+    title: "Domain Permission Sync Control",
+    group: "Components",
+    component: lazy(() => import("./pages/components/domain-permission-sync-control.mdx")),
+  },
+  {
     path: "/components/extension-permissions",
     title: "Extension Permissions",
     group: "Components",

@@ -1,0 +1,47 @@
+---
+title: Permission Sync Switch
+---
+
+import { ComponentPreview } from "../../components/ComponentPreview"
+import { PermissionSyncSwitch } from "@features/permissions/permission-sync.renderer"
+
+# Permission Sync Switch
+
+## Overview
+
+`PermissionSyncSwitch` in `src/features/permissions/permission-sync.renderer.tsx` turns one permission sync setting on or off inside [Permission Sync Controls](/components/permission-sync-controls). It uses the same toggle treatment as a domain permission's Allowed/Denied toggle.
+
+## Visual Preview
+
+<ComponentPreview label="On, off and saving">
+  <div style={{ display: "flex", gap: "1rem", flexWrap: "wrap" }}>
+    <PermissionSyncSwitch label="Sync global permissions" checked={true} onToggle={() => {}} />
+    <PermissionSyncSwitch label="Sync domain permissions" checked={false} onToggle={() => {}} />
+    <PermissionSyncSwitch label="Sync global permissions" checked={true} busy={true} onToggle={() => {}} />
+  </div>
+</ComponentPreview>
+
+## Visual Specs
+
+| Property | Token / value |
+|---|---|
+| Height | at least `--click-target-min` |
+| Padding / radius | 0.375rem × 0.75rem, `--radius-sm` |
+| Text | `--text-sm`; On in `--foreground`, Off in `--muted-foreground` |
+| On | accent at 12% fill, accent at 30% border, `toggle-on` icon |
+| Off | `--background` fill, `--input` border, `toggle-off` icon |
+| Hover / pressed | brightness 110% / 90%, `--duration-fast` `--ease-out` |
+| Focus | 2px `--ring` outline, 2px offset |
+| Saving | `aria-disabled`, 0.5 opacity, no hover |
+
+## States
+
+On, Off, and saving (`busy`). The visible text says On or Off.
+
+## Keyboard & Focus
+
+Tab focuses the switch; Enter or Space toggles it. While saving it stays focusable and ignores activation.
+
+## Accessibility
+
+Native `button` with `role="switch"`, `aria-checked`, and an accessible name naming the setting (for example **Sync global permissions**).

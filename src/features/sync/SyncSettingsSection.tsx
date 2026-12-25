@@ -94,7 +94,7 @@ export function SyncSettingsSection({ state: shown }: { state?: SyncState } = {}
       <h2 style={settingsCategoryHeadingStyle}>Sync</h2>
       <SettingItem
         label="Sync between machines"
-        description="Keep domain styles, navigation rules and website scripts the same on every machine connected to your app data service. Scripts that come from your other machines run here like scripts you add yourself."
+        description="Keep domain styles, navigation rules and website scripts the same on every machine connected to your app data service, and permission choices if you turn that on under Permissions. Scripts that come from your other machines run here like scripts you add yourself."
       >
         <div className="flex flex-col gap-3 text-[length:var(--text-sm)]">
           <div className="flex flex-col gap-1">
