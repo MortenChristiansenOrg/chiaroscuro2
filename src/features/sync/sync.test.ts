@@ -364,6 +364,16 @@ describe("sync feature", () => {
     }
   });
 
+  it("downloads soon after permission sync is turned on, even with nothing to upload", async () => {
+    const service = createFakeAppDataService();
+    const { commands, items, events } = setup(service, undefined, { changeDelayMs: 30 });
+    await commands.send("sync:connect", { url: URL, apiKey: FAKE_APP_DATA_KEY });
+    await commands.send("sync:now", {});
+    service.write("domains", "example.com", { css: "remote" });
+    events.emit(PERMISSIONS_SYNC_CHANGED, { global: true, domains: false, overrides: {} });
+    await vi.waitFor(() => expect(items.get("example.com")).toEqual({ css: "remote" }));
+  });
+
   it("forgets the history of items that stop syncing as soon as permission sync settings change", async () => {
     const service = createFakeAppDataService();
     const items = new Map<string, JsonValue>([["one", { css: "a" }]]);
