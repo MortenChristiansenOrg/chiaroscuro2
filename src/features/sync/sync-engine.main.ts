@@ -148,8 +148,8 @@ export class SyncEngine {
   private readonly available = new Map<string, Map<string, JsonValue>>();
   private stopped = false;
   /**
-   * Items whose history `forgetUntracked` dropped during the current operation. A request or
-   * apply already under way when that happened mustn't record them again.
+   * Items whose history `forgetUntracked` dropped since their tracking was last checked in the
+   * current operation. A request or apply already under way then mustn't record them again.
    */
   private readonly dropped = new Set<string>();
   /** Local items as the last run read them (JSON; `null` when absent), by id. */
@@ -527,6 +527,7 @@ export class SyncEngine {
         await this.save();
         return;
       }
+      this.dropped.delete(id);
       if (jsonEqual(value, seen.remoteValue))
         this.record(id, seen.remoteRevision, seen.remoteValue, seen.remote);
       else if (value !== null) {
@@ -569,6 +570,8 @@ export class SyncEngine {
       this.clear(id);
       return;
     }
+    // Tracked again since an earlier forget: from here on it syncs like a first sync.
+    this.dropped.delete(id);
     let record: SyncRecord | undefined = this.state.records[id];
     const previous = record?.base ?? record?.known ?? null;
     let remoteValue: JsonValue | null = null;
