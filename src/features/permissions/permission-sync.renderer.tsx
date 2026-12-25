@@ -1,7 +1,6 @@
 import { useEffect, useId, useState } from "react";
 import { Icon } from "../../renderer/src/components/Icon";
 import { SettingItem, settingsSelectStyle } from "../../renderer/src/components/SettingsLayout";
-import { useSyncStore } from "../sync/sync.store";
 import {
   domainPermissionsSync,
   isPlainHostname,
@@ -30,9 +29,8 @@ function usePermissionSync(shown: PermissionSyncSettings | undefined) {
 
 /** Whether this machine is connected to Sync; `undefined` until that is known. */
 function useSyncConnected(shown: boolean | undefined): boolean | undefined {
-  const connected = useSyncStore((s) => s.state.connected);
-  const loaded = useSyncStore((s) => s.loaded);
-  return shown ?? (loaded ? connected : undefined);
+  const connected = usePermissionsStore((s) => s.syncConnected);
+  return shown ?? connected;
 }
 
 /** On/off switch for one permission sync setting; ignores clicks while saving but keeps focus. */
@@ -86,7 +84,7 @@ export function PermissionSyncControls({
 }: {
   /** Previews pass settings; the app reads the permissions store. */
   settings?: PermissionSyncSettings;
-  /** Previews pass whether Sync is connected; the app reads the sync store. */
+  /** Previews pass whether Sync is connected; the app follows Sync's state events. */
   connected?: boolean;
 } = {}) {
   const { settings, ready, loadError } = usePermissionSync(shown);
@@ -177,7 +175,7 @@ export function DomainPermissionSyncControl({
   domain: string;
   /** Previews pass settings; the app reads the permissions store. */
   settings?: PermissionSyncSettings;
-  /** Previews pass whether Sync is connected; the app reads the sync store. */
+  /** Previews pass whether Sync is connected; the app follows Sync's state events. */
   connected?: boolean;
 }) {
   const { settings, ready, loadError } = usePermissionSync(shown);

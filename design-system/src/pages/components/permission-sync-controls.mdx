@@ -45,9 +45,20 @@ import { PermissionSyncControls } from "@features/permissions/permission-sync.re
 - **Saving**: both switches are `aria-disabled` and ignore clicks until the save finishes, keeping focus.
 - **Save failure**: inline `role="alert"`; the switch keeps its saved state.
 
+The controls themselves have no hover, pressed or selected treatment. Each switch follows the [Permission Sync Switch](/components/permission-sync-switch) state ladder:
+
+| State | Presentation |
+|---|---|
+| Loading | **Loading…** in `--text-sm` `--content-text-secondary` |
+| Load failure | Alert in `--destructive` replaces the switches |
+| Not connected | Note says the settings take effect once connected; switches still work |
+| Default / selected / hover / pressed / focus-visible | Per switch, see [Permission Sync Switch](/components/permission-sync-switch) |
+| Saving | Both switches in the switch's saving state |
+| Save failure | Inline alert in `--destructive`; switch shows the saved state |
+
 ## Variants
 
-Previews pass `settings` and `connected`; the app reads the permissions and sync stores.
+Previews pass `settings` and `connected`; the app reads the permissions store, which follows Sync's `sync:changed` event and `sync:get-state` command for the connection.
 
 ## Behavior
 

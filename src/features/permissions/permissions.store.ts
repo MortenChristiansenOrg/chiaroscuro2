@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { typedOnEvent } from "../../shared/typed-on-event";
+import { SYNC_CHANGED, type SyncEvents, type SyncState } from "../sync/sync.shared";
 import type {
   GlobalPermissions,
   PermissionDecision,
@@ -24,6 +25,8 @@ interface PermissionsStoreState {
   /** Which permission choices sync; `syncLoaded` stays false until main has reported them. */
   syncSettings: PermissionSyncSettings;
   syncLoaded: boolean;
+  /** Whether this machine is connected to Sync; `undefined` until Sync has reported it. */
+  syncConnected: boolean | undefined;
 }
 
 export const usePermissionsStore = create<PermissionsStoreState>()(() => ({
@@ -33,6 +36,7 @@ export const usePermissionsStore = create<PermissionsStoreState>()(() => ({
   globalLoaded: false,
   syncSettings: DEFAULT_PERMISSION_SYNC_SETTINGS,
   syncLoaded: false,
+  syncConnected: undefined,
 }));
 
 export async function loadPermissionSync(): Promise<void> {
@@ -65,6 +69,26 @@ export function subscribeToEvents(
 ): () => void {
   const on = typedOnEvent<PermissionsEvents>(onEvent);
   const unsubs: (() => void)[] = [];
+
+  // Whether Sync is connected, through Sync's public command and event.
+  unsubs.push(
+    typedOnEvent<SyncEvents>(onEvent)(SYNC_CHANGED, ({ connected }) =>
+      usePermissionsStore.setState({ syncConnected: connected }),
+    ),
+  );
+  let disposed = false;
+  unsubs.push(() => {
+    disposed = true;
+  });
+  window.chiaroscuro
+    .sendCommand("sync:get-state", {})
+    .then((result) => {
+      const state = result as SyncState | undefined;
+      // A newer event may arrive while the initial state is in flight.
+      if (!disposed && state && usePermissionsStore.getState().syncConnected === undefined)
+        usePermissionsStore.setState({ syncConnected: state.connected });
+    })
+    .catch(console.error);
 
   unsubs.push(
     on(PERMISSIONS_GLOBAL_CHANGED, ({ permissions, availablePermissions }) => {

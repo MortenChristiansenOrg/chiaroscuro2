@@ -1,8 +1,6 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DISCONNECTED_SYNC_STATE } from "../sync/sync.shared";
-import { useSyncStore } from "../sync/sync.store";
 import { GlobalPermissionsSection } from "./global-permissions.renderer";
 import { DomainPermissionSyncControl, PermissionSyncControls } from "./permission-sync.renderer";
 import {
@@ -10,7 +8,7 @@ import {
   PERMISSION_INFO,
   type PermissionSyncSettings,
 } from "./permissions.shared";
-import { usePermissionsStore } from "./permissions.store";
+import { subscribeToEvents, usePermissionsStore } from "./permissions.store";
 
 const send = () => vi.mocked(window.chiaroscuro.sendCommand);
 
@@ -25,11 +23,8 @@ function withSettings(settings: Partial<PermissionSyncSettings>) {
 
 beforeEach(() => {
   send().mockReset();
-  useSyncStore.setState({
-    state: { ...DISCONNECTED_SYNC_STATE, connected: true },
-    loaded: true,
-  });
   usePermissionsStore.setState({
+    syncConnected: true,
     syncSettings: DEFAULT_PERMISSION_SYNC_SETTINGS,
     syncLoaded: false,
     globalPermissions: {},
@@ -91,7 +86,7 @@ describe("PermissionSyncControls", () => {
 
   it("explains that nothing syncs until this machine is connected", () => {
     withSettings({});
-    useSyncStore.setState({ state: DISCONNECTED_SYNC_STATE, loaded: true });
+    usePermissionsStore.setState({ syncConnected: false });
     render(<PermissionSyncControls />);
     expect(screen.getByText(/isn't connected to Sync/)).toBeInTheDocument();
   });
@@ -116,6 +111,25 @@ describe("PermissionSyncControls", () => {
       "true",
     );
     expect(send()).not.toHaveBeenCalled();
+  });
+});
+
+describe("Sync connection", () => {
+  it("follows whether Sync is connected through Sync's public command and event", async () => {
+    usePermissionsStore.setState({ syncConnected: undefined });
+    send().mockImplementation(async (name: string) =>
+      name === "sync:get-state" ? { connected: false } : undefined,
+    );
+    const listeners = new Map<string, (payload: unknown) => void>();
+    const unsubscribe = subscribeToEvents((name, callback) => {
+      listeners.set(name, callback);
+      return () => listeners.delete(name);
+    });
+    render(<PermissionSyncControls settings={DEFAULT_PERMISSION_SYNC_SETTINGS} />);
+    expect(await screen.findByText(/isn't connected to Sync/)).toBeInTheDocument();
+    act(() => listeners.get("sync:changed")?.({ connected: true }));
+    expect(screen.queryByText(/isn't connected to Sync/)).not.toBeInTheDocument();
+    unsubscribe();
   });
 });
 
@@ -156,7 +170,7 @@ describe("DomainPermissionSyncControl", () => {
 
   it("shows an override to sync while the setting is off", () => {
     withSettings({ overrides: { "example.com": true } });
-    useSyncStore.setState({ state: DISCONNECTED_SYNC_STATE, loaded: true });
+    usePermissionsStore.setState({ syncConnected: false });
     render(<DomainPermissionSyncControl domain="example.com" />);
     expect(screen.getByLabelText("Sync permissions for example.com")).toHaveValue("sync");
     expect(screen.getByRole("option", { name: "Use Settings (don't sync)" })).toBeInTheDocument();
