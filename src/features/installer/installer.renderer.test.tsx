@@ -15,7 +15,6 @@ beforeEach(() => {
     updateApplying: false,
     updateDismissed: false,
     updateError: null,
-    protocolRequest: null,
   });
   listeners = new Map();
   unsubscribe = subscribeToEvents((name, callback) => {

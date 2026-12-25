@@ -8,18 +8,14 @@ import type { AppChannel } from "../../shared/app-channel";
 import { createMockPlatform } from "../../test-utils";
 import feature from "./installer.main";
 import {
-  INSTALLER_ALLOW_PROTOCOL,
   INSTALLER_APPLY_UPDATE,
   INSTALLER_CHECK_FOR_UPDATES,
-  INSTALLER_DENY_PROTOCOL,
   INSTALLER_DISMISS_UPDATE,
-  INSTALLER_PROTOCOL_LAUNCH_REQUESTED,
   INSTALLER_UPDATE_DISMISSED,
   INSTALLER_UPDATE_ERROR,
   INSTALLER_UPDATE_NOT_AVAILABLE,
   type InstallerCommands,
   type InstallerEvents,
-  type ProtocolLaunchRequestedEvent,
   type UpdateErrorEvent,
 } from "./installer.shared";
 
@@ -122,27 +118,65 @@ describe("installer feature", () => {
   });
 
   describe("protocol handling", () => {
+    /** Let the prompt's answer and what follows from it run. */
+    const settle = () => vi.advanceTimersByTimeAsync(0);
+
     it("registers onProtocolRequest callback on start", async () => {
       const { deps } = setup();
       await feature.start(deps);
       expect(deps.platform.onProtocolRequest).toHaveBeenCalledOnce();
     });
 
-    it("emits protocol-launch-requested for unknown protocol+origin", async () => {
-      const { deps, events } = setup();
+    it("asks before opening an unknown protocol+origin, and opens once when allowed once", async () => {
+      const { deps, dataStore, platform } = setup();
+      vi.mocked(platform.showProtocolPrompt).mockResolvedValueOnce("once");
       await feature.start(deps);
 
-      const onRequested = vi.fn();
-      events.on(INSTALLER_PROTOCOL_LAUNCH_REQUESTED, onRequested);
-
       protocolCallback?.("slack://open/channel", "https://example.com");
+      expect(platform.showProtocolPrompt).toHaveBeenCalledExactlyOnceWith(
+        "https://example.com",
+        "slack://open/channel",
+      );
+      expect(platform.openExternalApproved).not.toHaveBeenCalled();
+      await settle();
 
-      expect(onRequested).toHaveBeenCalledOnce();
-      const payload = onRequested.mock.calls[0][0] as ProtocolLaunchRequestedEvent;
-      expect(payload.requestId).toBeDefined();
-      expect(payload.protocol).toBe("slack");
-      expect(payload.origin).toBe("https://example.com");
-      expect(payload.url).toBe("slack://open/channel");
+      expect(platform.openExternalApproved).toHaveBeenCalledExactlyOnceWith("slack://open/channel");
+      expect(dataStore.setSetting).not.toHaveBeenCalled();
+      // Allowed once: the next request asks again.
+      protocolCallback?.("slack://open/channel", "https://example.com");
+      expect(platform.showProtocolPrompt).toHaveBeenCalledTimes(2);
+    });
+
+    it("does not open when denied", async () => {
+      const { deps, platform } = setup();
+      vi.mocked(platform.showProtocolPrompt).mockResolvedValueOnce("deny");
+      await feature.start(deps);
+
+      protocolCallback?.("bambustudio://open?file=model.3mf", "https://makerworld.com");
+      await settle();
+
+      expect(platform.openExternalApproved).not.toHaveBeenCalled();
+    });
+
+    it("remembers always allow for that protocol+origin only", async () => {
+      const { deps, dataStore, platform } = setup();
+      vi.mocked(platform.showProtocolPrompt).mockResolvedValueOnce("always");
+      await feature.start(deps);
+
+      protocolCallback?.("slack://open", "https://example.com");
+      await settle();
+
+      expect(platform.openExternalApproved).toHaveBeenCalledWith("slack://open");
+      expect(dataStore.setSetting).toHaveBeenCalledExactlyOnceWith("installer:allowed-protocols", [
+        { protocol: "slack", origin: "https://example.com" },
+      ]);
+      protocolCallback?.("slack://other", "https://example.com");
+      expect(platform.showProtocolPrompt).toHaveBeenCalledOnce();
+      await settle();
+      expect(platform.openExternalApproved).toHaveBeenLastCalledWith("slack://other");
+      // Another site still asks.
+      protocolCallback?.("slack://open", "https://other.example");
+      expect(platform.showProtocolPrompt).toHaveBeenCalledTimes(2);
     });
 
     it("auto-allows previously persisted protocol+origin", async () => {
@@ -156,82 +190,77 @@ describe("installer feature", () => {
       protocolCallback?.("slack://open/channel", "https://example.com");
 
       expect(platform.openExternalApproved).toHaveBeenCalledWith("slack://open/channel");
+      expect(platform.showProtocolPrompt).not.toHaveBeenCalled();
     });
 
     it("does not auto-allow different origin", async () => {
-      const { deps, events, dataStore, platform } = setup();
+      const { deps, dataStore, platform } = setup();
       dataStore.getSetting.mockResolvedValueOnce([
         { protocol: "slack", origin: "https://trusted.com" },
       ]);
 
       await feature.start(deps);
 
-      const onRequested = vi.fn();
-      events.on(INSTALLER_PROTOCOL_LAUNCH_REQUESTED, onRequested);
-
       protocolCallback?.("slack://open", "https://untrusted.com");
 
       expect(platform.openExternalApproved).not.toHaveBeenCalled();
-      expect(onRequested).toHaveBeenCalledOnce();
+      expect(platform.showProtocolPrompt).toHaveBeenCalledOnce();
     });
 
-    it("allow-protocol command opens external using stored pending request", async () => {
-      const { commands, deps, events, dataStore, platform } = setup();
+    it("asks one at a time, dropping requests made while a prompt is open", async () => {
+      const { deps, platform } = setup();
+      const answer = Promise.withResolvers<"once">();
+      vi.mocked(platform.showProtocolPrompt).mockReturnValueOnce(answer.promise);
       await feature.start(deps);
 
-      // Trigger a protocol request to create a pending entry
-      const onRequested = vi.fn();
-      events.on(INSTALLER_PROTOCOL_LAUNCH_REQUESTED, onRequested);
-      protocolCallback?.("slack://open", "https://example.com");
-      const { requestId } = onRequested.mock.calls[0][0] as ProtocolLaunchRequestedEvent;
+      protocolCallback?.("slack://first", "https://example.com");
+      protocolCallback?.("slack://second", "https://example.com");
+      protocolCallback?.("zoommtg://join", "https://other.example");
+      expect(platform.showProtocolPrompt).toHaveBeenCalledOnce();
 
-      await commands.send(INSTALLER_ALLOW_PROTOCOL, { requestId, always: true });
+      answer.resolve("once");
+      await settle();
+      expect(platform.openExternalApproved).toHaveBeenCalledExactlyOnceWith("slack://first");
 
-      expect(platform.openExternalApproved).toHaveBeenCalledWith("slack://open");
-      expect(dataStore.setSetting).toHaveBeenCalledWith(
-        "installer:allowed-protocols",
-        expect.arrayContaining([{ protocol: "slack", origin: "https://example.com" }]),
-      );
+      protocolCallback?.("zoommtg://join", "https://other.example");
+      expect(platform.showProtocolPrompt).toHaveBeenCalledTimes(2);
     });
 
-    it("allow-protocol command opens external without persisting if always=false", async () => {
-      const { commands, deps, events, dataStore, platform } = setup();
+    it("asks again after a prompt fails to show", async () => {
+      const { deps, platform } = setup();
+      vi.mocked(platform.showProtocolPrompt).mockRejectedValueOnce(new Error("no window"));
       await feature.start(deps);
 
-      const onRequested = vi.fn();
-      events.on(INSTALLER_PROTOCOL_LAUNCH_REQUESTED, onRequested);
       protocolCallback?.("slack://open", "https://example.com");
-      const { requestId } = onRequested.mock.calls[0][0] as ProtocolLaunchRequestedEvent;
+      await settle();
+      protocolCallback?.("slack://open", "https://example.com");
 
-      await commands.send(INSTALLER_ALLOW_PROTOCOL, { requestId, always: false });
+      expect(platform.showProtocolPrompt).toHaveBeenCalledTimes(2);
+      expect(platform.openExternalApproved).not.toHaveBeenCalled();
+    });
 
-      expect(platform.openExternalApproved).toHaveBeenCalledWith("slack://open");
+    it("ignores an answer given after teardown", async () => {
+      const { deps, dataStore, platform } = setup();
+      const answer = Promise.withResolvers<"always">();
+      vi.mocked(platform.showProtocolPrompt).mockReturnValueOnce(answer.promise);
+      await feature.start(deps);
+
+      protocolCallback?.("slack://open", "https://example.com");
+      feature.teardown();
+      answer.resolve("always");
+      await settle();
+
+      expect(platform.openExternalApproved).not.toHaveBeenCalled();
       expect(dataStore.setSetting).not.toHaveBeenCalled();
     });
 
-    it("allow-protocol ignores unknown requestId", async () => {
-      const { commands, deps, platform } = setup();
+    it("ignores invalid URLs", async () => {
+      const { deps, platform } = setup();
       await feature.start(deps);
 
-      await commands.send(INSTALLER_ALLOW_PROTOCOL, { requestId: "bogus", always: false });
+      protocolCallback?.("not a url", "https://example.com");
 
-      expect(platform.openExternalApproved).not.toHaveBeenCalled();
-    });
-
-    it("deny-protocol clears pending request", async () => {
-      const { commands, deps, events, platform } = setup();
-      await feature.start(deps);
-
-      const onRequested = vi.fn();
-      events.on(INSTALLER_PROTOCOL_LAUNCH_REQUESTED, onRequested);
-      protocolCallback?.("slack://open", "https://example.com");
-      const { requestId } = onRequested.mock.calls[0][0] as ProtocolLaunchRequestedEvent;
-
-      await commands.send(INSTALLER_DENY_PROTOCOL, { requestId });
-
-      // After deny, approving the same requestId should be a no-op
-      await commands.send(INSTALLER_ALLOW_PROTOCOL, { requestId, always: false });
-      expect(platform.openExternalApproved).not.toHaveBeenCalled();
+      expect(platform.showProtocolPrompt).not.toHaveBeenCalled();
     });
   });
 

@@ -40,6 +40,9 @@ export interface WindowOpenTarget {
   onClosed(tabId: TabId): void;
 }
 
+/** The user's answer to a page asking to open an external application. */
+export type ProtocolPromptAnswer = "once" | "always" | "deny";
+
 export interface Platform {
   /** Native local files dropped on the shell or an unhandled page area. */
   onFilesDropped(callback: (paths: string[]) => void): () => void;
@@ -253,6 +256,11 @@ export interface Platform {
   ): void;
   /** Show a native dialog asking the user to allow/deny a permission. Returns true if allowed. */
   showPermissionPrompt(domain: string, permissionLabel: string): Promise<boolean>;
+  /**
+   * Ask in a native box, modal to the browser window, whether a page may open a link in an
+   * external application. A native box shows above the page, which covers the browser's own UI.
+   */
+  showProtocolPrompt(origin: string, url: string): Promise<ProtocolPromptAnswer>;
 
   // Device permissions (USB, Serial, HID, Bluetooth)
   onDeviceSelected(callback: (deviceType: string, origin: string) => void): void;
