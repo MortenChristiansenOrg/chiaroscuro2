@@ -166,10 +166,13 @@ describe("installer feature", () => {
       protocolCallback?.("bambustudio://open", "https://other.example");
       expect(platform.showProtocolPrompt).toHaveBeenCalledTimes(2);
       await settle();
+      protocolCallback?.("orcaslicer://open", "https://makerworld.com");
+      expect(platform.showProtocolPrompt).toHaveBeenCalledTimes(3);
+      await settle();
 
       await vi.advanceTimersByTimeAsync(1_000);
       protocolCallback?.("bambustudio://open?file=model.3mf", "https://makerworld.com");
-      expect(platform.showProtocolPrompt).toHaveBeenCalledTimes(3);
+      expect(platform.showProtocolPrompt).toHaveBeenCalledTimes(4);
     });
 
     it("never remembers always allow for local files and other opaque origins", async () => {
