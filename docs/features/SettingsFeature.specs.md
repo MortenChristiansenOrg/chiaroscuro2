@@ -67,6 +67,10 @@ None.
 
 Official protocol: https://developers.openai.com/siwc/token-sharing-open-source/sign-in and https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations.
 
+## Permissions
+
+The Permissions category embeds [GlobalPermissionsSection](../../src/features/permissions/global-permissions.renderer.tsx): global permission choices, and the Sync global permissions and Sync domain permissions switches. Behavior is specified in [Permission requests](PermissionRequestsFeature.specs.md#global-permission-choices).
+
 ## Sync
 
 The Sync category embeds [SyncSettingsSection](../../src/features/sync/SyncSettingsSection.tsx): connect this machine to the user's app-data-service deployment, see the last sync and any failure, sync now, disconnect, and settle conflicts. Behavior is specified in [Sync](SyncFeature.specs.md).

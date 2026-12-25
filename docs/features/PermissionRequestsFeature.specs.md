@@ -117,3 +117,30 @@ Also renames the existing `app:domain-css` built-in page to `app:domain-settings
 - `permissions:set-global` — accepts `{ permission, decision }`.
 - `permissions:reset-global` — accepts `{ permission }`.
 - `permissions:global-changed` — emits `{ permissions, availablePermissions }` after persistence.
+
+## Syncing permission choices
+
+Permission choices can sync with the user's other machines through [Sync](SyncFeature.specs.md#synced-permissions).
+
+- The Global permissions section in application Settings ends with **Sync permissions**: two switches, **Sync global permissions** (every global choice) and **Sync domain permissions** (every domain's decisions). Both are off by default.
+- The settings only take effect while this machine is connected to Sync. While it isn't, the section says so and that they take effect once it is. Off, choices stay on this machine, as before.
+- The Permissions section of a domain's settings page ends with **Sync permissions**, a select overriding Sync domain permissions for that domain: **Use Settings (sync / don't sync)**, naming what the setting does now, **Sync** or **Don't sync**. Its description says whether the domain's decisions sync, sync once this machine is connected, or stay on this machine. Addresses that aren't plain hostnames (such as `[::1]`) don't sync; their select is disabled with an explanation.
+- A domain's override takes precedence over Sync domain permissions; a domain without one follows it.
+- Both settings and every override are saved on this machine (`permissions-sync` in settings) and never synced. Saved settings that aren't valid read as both off with no overrides.
+- While a choice syncs, adding, changing or removing it on one machine does the same on the other machines that sync it, including removing device grants when a device permission is removed. Other machines' changes reach open settings pages through `permissions:changed` and `permissions:global-changed`.
+- Turning a setting off, or setting a domain to Don't sync, removes nothing on any machine. Turning it on again combines both sides, with differing choices shown as sync conflicts in Settings → Sync.
+- Settings search finds the sync switches for sync, global, domain and permissions.
+- Switches stay focusable and ignore clicks while saving; save and load failures show an alert.
+
+### Sync commands and events
+
+- `permissions:get-sync` — returns `{ global: boolean, domains: boolean, overrides: Record<string, boolean> }`. `overrides` maps a domain to whether its decisions sync.
+- `permissions:set-sync` — accepts `{ global?: boolean, domains?: boolean }`.
+- `permissions:set-domain-sync` — accepts `{ domain, sync: boolean | null }`; `null` removes the override.
+- `permissions:sync-changed` — emits the settings, as `permissions:get-sync` returns them, after they are saved. Not emitted when nothing changed.
+
+### Components
+
+- [GlobalPermissionsSection](../../src/features/permissions/global-permissions.renderer.tsx)
+- [PermissionSyncControls, PermissionSyncSwitch and DomainPermissionSyncControl](../../src/features/permissions/permission-sync.renderer.tsx)
+- [PermissionsSection](../../src/features/permissions/permissions.renderer.tsx) (domain settings)
