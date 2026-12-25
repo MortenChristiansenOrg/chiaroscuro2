@@ -7,13 +7,10 @@ import { defineFeature } from "../../shared/define-feature";
 import { logError, logWarn } from "../../shared/log";
 import { earlyAccessFeed, hasCustomFeed } from "./early-access-feed";
 import {
-  INSTALLER_ALLOW_PROTOCOL,
   INSTALLER_APPLY_UPDATE,
   INSTALLER_CHECK_FOR_UPDATES,
-  INSTALLER_DENY_PROTOCOL,
   INSTALLER_DISMISS_UPDATE,
   INSTALLER_PROTOCOL_ALLOWED,
-  INSTALLER_PROTOCOL_LAUNCH_REQUESTED,
   INSTALLER_UPDATE_AVAILABLE,
   INSTALLER_UPDATE_DISMISSED,
   INSTALLER_UPDATE_DOWNLOADED,
@@ -38,26 +35,25 @@ interface Deps {
 const ALLOWED_PROTOCOLS_KEY = "installer:allowed-protocols";
 const CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000; // 4 hours
 const INITIAL_CHECK_DELAY_MS = 3_000;
-const MAX_PENDING_REQUESTS = 64;
+// After Deny, a site is not asked about the same protocol again for this long, so a page that
+// keeps asking cannot hold the modal prompt open and the user can close it.
+const DENIED_PROTOCOL_QUIET_MS = 10_000;
 
 interface AllowedProtocolEntry {
   protocol: string;
   origin: string;
 }
 
-interface PendingRequest {
-  protocol: string;
-  origin: string;
-  url: string;
-}
-
 let allowedProtocols: AllowedProtocolEntry[] = [];
-const pendingRequests = new Map<string, PendingRequest>();
-let nextRequestId = 0;
+// Only one external application prompt is open at a time; requests made meanwhile are dropped.
+let protocolPromptOpen = false;
+// Changes on teardown, so an answer to a prompt opened before it is ignored.
+let protocolGeneration = 0;
+// When each recently denied protocol+origin may be asked about again.
+const deniedProtocols = new Map<string, number>();
 let checkTimer: ReturnType<typeof setInterval> | undefined;
 let initialCheckTimer: ReturnType<typeof setTimeout> | undefined;
 let stopProtocolListener: (() => void) | undefined;
-let stopProtocolAllowedListener: (() => void) | undefined;
 // Starts the update installer for a restart, following whether its process started. Set in
 // start() once electron-updater has loaded, and used by the apply-update command.
 let installerLauncher: InstallerLauncher | undefined;
@@ -71,8 +67,16 @@ function protocolKey(protocol: string, origin: string): string {
   return `${protocol}\0${origin}`;
 }
 
+/**
+ * Whether "Always allow" can be remembered for a page's origin. Local files and other opaque
+ * origins all report "null", so a grant for one would cover them all.
+ */
+function canRememberOrigin(origin: string): boolean {
+  return origin !== "" && origin !== "null";
+}
+
 export default defineFeature<Deps>({
-  register({ commands, events, platform, dataStore }) {
+  register({ commands, events, platform }) {
     commands.handle(INSTALLER_CHECK_FOR_UPDATES, async () => {
       const generation = updateGeneration;
       if (initialCheckTimer) {
@@ -110,29 +114,6 @@ export default defineFeature<Deps>({
     commands.handle(INSTALLER_DISMISS_UPDATE, async () => {
       events.emit(INSTALLER_UPDATE_DISMISSED, undefined);
     });
-
-    commands.handle(INSTALLER_ALLOW_PROTOCOL, async ({ requestId, always }) => {
-      const pending = pendingRequests.get(requestId);
-      if (!pending) return; // No matching pending request — ignore
-      pendingRequests.delete(requestId);
-
-      const { protocol, origin, url } = pending;
-      if (always) {
-        const exists = allowedProtocols.some((e) => e.protocol === protocol && e.origin === origin);
-        if (!exists) {
-          allowedProtocols.push({ protocol, origin });
-          void dataStore
-            .setSetting(ALLOWED_PROTOCOLS_KEY, allowedProtocols)
-            .catch(logError("installer", "persist allowed protocols"));
-        }
-      }
-      events.emit(INSTALLER_PROTOCOL_ALLOWED, { protocol, origin, always });
-      await platform.openExternalApproved(url);
-    });
-
-    commands.handle(INSTALLER_DENY_PROTOCOL, async ({ requestId }) => {
-      pendingRequests.delete(requestId);
-    });
   },
 
   async start({ events, platform, dataStore, appChannel }) {
@@ -146,38 +127,61 @@ export default defineFeature<Deps>({
     }
 
     // Listen for protocol navigations from web content
-    const allowedSet = new Set(allowedProtocols.map((e) => protocolKey(e.protocol, e.origin)));
+    const allowedSet = new Set(
+      allowedProtocols
+        .filter((e) => canRememberOrigin(e.origin))
+        .map((e) => protocolKey(e.protocol, e.origin)),
+    );
+    const openExternal = (url: string) =>
+      platform.openExternalApproved(url).catch(logError("installer", "open external"));
+
+    // The prompt is a native box: the page's view covers the browser UI, so a dialog drawn there
+    // could not be seen or answered, while it blocked the browser UI (#178).
+    const askToOpen = async (protocol: string, origin: string, url: string) => {
+      const generation = protocolGeneration;
+      const canRemember = canRememberOrigin(origin);
+      const answer = await platform.showProtocolPrompt(origin, url, canRemember);
+      if (generation !== protocolGeneration) return;
+      const key = protocolKey(protocol, origin);
+      if (answer === "deny") {
+        deniedProtocols.set(key, Date.now() + DENIED_PROTOCOL_QUIET_MS);
+        return;
+      }
+      const always = answer === "always" && canRemember;
+      if (always && !allowedSet.has(key)) {
+        allowedSet.add(key);
+        allowedProtocols.push({ protocol, origin });
+        void dataStore
+          .setSetting(ALLOWED_PROTOCOLS_KEY, allowedProtocols)
+          .catch(logError("installer", "persist allowed protocols"));
+      }
+      events.emit(INSTALLER_PROTOCOL_ALLOWED, { protocol, origin, always });
+      // Not awaited: the launch can wait on the system's own dialog, and the next request may ask.
+      void openExternal(url);
+    };
 
     stopProtocolListener = platform.onProtocolRequest((url, origin) => {
+      let protocol: string;
       try {
-        const parsed = new URL(url);
-        const proto = parsed.protocol.replace(/:$/, "");
-        const key = protocolKey(proto, origin);
-        if (allowedSet.has(key)) {
-          // Auto-allow previously approved protocol+origin
-          platform.openExternalApproved(url).catch(logError("installer", "open external"));
-        } else {
-          if (pendingRequests.size >= MAX_PENDING_REQUESTS) return;
-          const requestId = String(++nextRequestId);
-          pendingRequests.set(requestId, { protocol: proto, origin, url });
-          events.emit(INSTALLER_PROTOCOL_LAUNCH_REQUESTED, {
-            requestId,
-            protocol: proto,
-            origin,
-            url,
-          });
-        }
+        protocol = new URL(url).protocol.replace(/:$/, "");
       } catch {
-        // Invalid URL — ignore
+        return; // Invalid URL — ignore
       }
-    });
-
-    // Keep allowedSet in sync when protocols are allowed
-    stopProtocolAllowedListener = events.on(INSTALLER_PROTOCOL_ALLOWED, () => {
-      allowedSet.clear();
-      for (const e of allowedProtocols) {
-        allowedSet.add(protocolKey(e.protocol, e.origin));
+      const key = protocolKey(protocol, origin);
+      if (allowedSet.has(key)) {
+        // Auto-allow previously approved protocol+origin
+        void openExternal(url);
+        return;
       }
+      if (protocolPromptOpen || (deniedProtocols.get(key) ?? 0) > Date.now()) return;
+      deniedProtocols.delete(key);
+      protocolPromptOpen = true;
+      const generation = protocolGeneration;
+      void askToOpen(protocol, origin, url)
+        .catch(logError("installer", "ask to open external application"))
+        .finally(() => {
+          if (generation === protocolGeneration) protocolPromptOpen = false;
+        });
     });
 
     // Skip auto-updater in dev mode
@@ -315,12 +319,10 @@ export default defineFeature<Deps>({
       stopProtocolListener();
       stopProtocolListener = undefined;
     }
-    if (stopProtocolAllowedListener) {
-      stopProtocolAllowedListener();
-      stopProtocolAllowedListener = undefined;
-    }
     allowedProtocols = [];
-    pendingRequests.clear();
+    protocolGeneration++;
+    protocolPromptOpen = false;
+    deniedProtocols.clear();
     checkForUpdates = undefined;
     initializeUpdates = undefined;
     restoreUpdateSupport?.();

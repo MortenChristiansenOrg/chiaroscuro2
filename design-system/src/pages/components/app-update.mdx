@@ -3,11 +3,13 @@ title: App Update
 ---
 
 import { LivePreview } from "../../components/LivePreview"
-import { UpdateNotification, ProtocolDialog } from "@features/installer/installer.renderer"
+import { UpdateNotification } from "@features/installer/installer.renderer"
 
 # App Update
 
-Two UI elements from the installer feature: a sidebar notification when an update is downloaded and ready, and a modal dialog when a page requests to open an external protocol.
+The installer feature's sidebar notification for downloading and installing an application update.
+
+When a page asks to open a link in an external application (e.g. `slack://`, `bambustudio://`), the installer asks in a native message box from the main process, not in a React component: the page's view is drawn above the browser UI, so a dialog in the browser UI would sit behind it (#178). The box is modal to the browser window and offers **Allow once**, **Always allow** and **Deny** (the default, and the answer to Escape).
 
 ---
 
@@ -24,13 +26,13 @@ Compact inline notification in the sidebar indicating a new version is downloade
 
 ### Preview
 
-<LivePreview label="Downloading (v2.1.0)" stores={{ installer: { pendingUpdateVersion: "2.1.0", updateDownloaded: false, updateApplying: false, updateError: null, updateDismissed: false, protocolRequest: null } }}>
+<LivePreview label="Downloading (v2.1.0)" stores={{ installer: { pendingUpdateVersion: "2.1.0", updateDownloaded: false, updateApplying: false, updateError: null, updateDismissed: false } }}>
   <div style={{ width: 230 }}>
     <UpdateNotification />
   </div>
 </LivePreview>
 
-<LivePreview label="Update ready (v2.1.0)" stores={{ installer: { pendingUpdateVersion: "2.1.0", updateDownloaded: true, updateApplying: false, updateError: null, updateDismissed: false, protocolRequest: null } }}>
+<LivePreview label="Update ready (v2.1.0)" stores={{ installer: { pendingUpdateVersion: "2.1.0", updateDownloaded: true, updateApplying: false, updateError: null, updateDismissed: false } }}>
   <div style={{ width: 230 }}>
     <UpdateNotification />
   </div>
@@ -78,74 +80,11 @@ When dismissed (`updateDismissed: true`) or no pending update, the component ret
 
 ---
 
-## Protocol Dialog
-
-Modal overlay shown when a web page requests to open an external protocol (e.g., `slack://`, `spotify://`, OAuth callbacks).
-
-### Anatomy
-
-- **Backdrop** — fixed overlay, `oklch(0 0 0 / 0.4)`
-- **Card** — centered, max-width `26rem`, elevated shadow
-- **Header row** — `arrow-up-right-from-square` icon + "Open external application?" title
-- **Description** — origin hostname in bold + protocol in `<code>` block
-- **Action buttons** — right-aligned: Deny (ghost), Always allow (ghost), Allow once (primary)
-
-### Preview
-
-<LivePreview label="Protocol request from github.com (vscode://)" stores={{ installer: { pendingUpdateVersion: "2.1.0", updateDownloaded: false, updateApplying: false, updateError: null, updateDismissed: false, protocolRequest: { protocol: "vscode", origin: "https://github.com", url: "vscode://vscode.git/clone?url=https://github.com/user/repo" } } }}>
-  <div style={{ transform: "scale(1)", height: 240, overflow: "hidden" }}>
-    <ProtocolDialog />
-  </div>
-</LivePreview>
-
-### Specs
-
-| Property | Token/Value |
-|----------|-------------|
-| Backdrop | `oklch(0 0 0 / 0.4)`, z-index `--z-overlay` |
-| Card max-width | `26rem` |
-| Card padding | `1.25rem` |
-| Card border radius | `--radius-lg` |
-| Card background | `var(--content-bg, var(--background))` |
-| Card shadow | `--shadow-elevated` |
-| Card content gap | `0.75rem` |
-| Title font | `--text-base`, weight 600 |
-| Description font | `--text-sm`, line-height 1.5 |
-| Code font | `--font-mono`, `--text-xs` |
-| Code padding | `0.125rem 0.25rem` |
-| Code bg | `var(--muted)` |
-| Button font | `--text-sm` |
-| Button padding | `0.375rem 0.75rem` |
-| Button border radius | `--radius-md` |
-| Button min-height | `--click-target-min` |
-| Button gap | `0.375rem` |
-
-### States
-
-#### Ghost Buttons (Deny, Always allow)
-
-| State | Background | Text |
-|-------|-----------|------|
-| Default | transparent | `var(--muted-foreground)` |
-| Hover | `var(--muted)` | `var(--foreground)` |
-| Pressed | `var(--accent)` | `var(--accent-foreground)` |
-
-#### Primary Button (Allow once)
-
-| State | Background | Text |
-|-------|-----------|------|
-| Default | `var(--primary)` | `var(--primary-foreground)` |
-| Hover | opacity 0.9 | — |
-| Pressed | opacity 0.8 | — |
-
----
-
 ## Behavior
 
 - **Update notification** — appears when `installer:update-available` event fires (showing download progress); transitions to "ready" when `installer:update-downloaded` fires. Re-appears on each new update even if previously dismissed.
 - **Applying an update** — Restart and Dismiss disable immediately. Pending state survives command acknowledgement and component remounts until the app exits. Command rejection or an updater error restores Restart, displays the error, and allows retrying the downloaded installer. The spinner respects reduced-motion preferences. Verify the UI/IPC flow with `bun run verify:app --grep 'downloaded update'`; the scenario simulates updater outcomes without installing software.
-- **Protocol dialog** — blocks interaction with the app until user responds; dismisses on any action (deny/allow).
-- **"Always allow"** — persists the protocol+origin pair so future requests from the same origin are auto-allowed.
+- **External application prompt** — native message box; one is open at a time, and requests made while it is open are dropped. **Always allow** persists the protocol+origin pair so future requests from the same origin open without asking; local files are offered only **Allow once** and **Deny**. After **Deny**, the same site is not asked about the same protocol for 10 seconds.
 
 ---
 
@@ -154,8 +93,6 @@ Modal overlay shown when a web page requests to open an external protocol (e.g.,
 | Element | Animation |
 |---------|-----------|
 | Update notification entrance | `dl-in var(--duration-enter) ease-enter both` |
-| Protocol backdrop entrance | `dl-in var(--duration-enter) ease-enter both` |
-| Protocol card entrance | `dl-in var(--duration-enter) ease-enter both` |
 | Button transitions | `color var(--duration-fast), background-color var(--duration-fast)` |
 
 ---
@@ -163,7 +100,6 @@ Modal overlay shown when a web page requests to open an external protocol (e.g.,
 ## Keyboard & Focus
 
 - Restart and Dismiss buttons are native `<button>` elements.
-- Protocol dialog buttons are focusable; "Allow once" is the primary action.
 - `tabIndex={-1}` on update notification buttons (sidebar context).
 
 ---
@@ -173,15 +109,12 @@ Modal overlay shown when a web page requests to open an external protocol (e.g.,
 - Restart button: `aria-label="Restart to apply update"`, `data-tip="Restart to apply update"`. While pending it is disabled, has `aria-busy="true"`, and is labelled "Restarting to apply update".
 - Status changes use a live status region; failure details use `role="alert"`.
 - Dismiss button: `aria-label="Dismiss update notification"`, `data-tip="Dismiss"`.
-- Protocol dialog buttons use semantic text labels (no icon-only buttons).
-- Dialog origin hostname extracted from URL for readable display.
 
 ---
 
 ## Layout & Composition
 
 - **Update notification** — rendered in the [Sidebar](/components/sidebar), typically near the bottom.
-- **Protocol dialog** — rendered in the overlay zone (fixed positioning, above all content).
 
 ---
 

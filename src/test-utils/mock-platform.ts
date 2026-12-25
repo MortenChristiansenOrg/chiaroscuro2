@@ -84,6 +84,7 @@ export function createMockPlatform(overrides: Partial<Platform> = {}): Platform 
     onPermissionRequest: vi.fn(),
     onPermissionCheck: vi.fn(),
     showPermissionPrompt: vi.fn(async () => false),
+    showProtocolPrompt: vi.fn(async () => "deny" as const),
     onDeviceSelected: vi.fn(),
     clearDevicePermissions: vi.fn(),
     openExternal: vi.fn(),

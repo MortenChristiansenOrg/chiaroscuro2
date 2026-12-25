@@ -2,13 +2,11 @@ import { create } from "zustand";
 import { typedOnEvent } from "../../shared/typed-on-event";
 import {
   INSTALLER_APPLY_UPDATE,
-  INSTALLER_PROTOCOL_LAUNCH_REQUESTED,
   INSTALLER_UPDATE_AVAILABLE,
   INSTALLER_UPDATE_DISMISSED,
   INSTALLER_UPDATE_DOWNLOADED,
   INSTALLER_UPDATE_ERROR,
   type InstallerEvents,
-  type ProtocolLaunchRequestedEvent,
 } from "./installer.shared";
 
 interface InstallerState {
@@ -22,8 +20,6 @@ interface InstallerState {
   updateDismissed: boolean;
   /** Error message if the update failed, or null. */
   updateError: string | null;
-  /** Pending protocol launch request awaiting user decision, or null. */
-  protocolRequest: ProtocolLaunchRequestedEvent | null;
 }
 
 export const useInstallerStore = create<InstallerState>()(() => ({
@@ -32,7 +28,6 @@ export const useInstallerStore = create<InstallerState>()(() => ({
   updateApplying: false,
   updateDismissed: false,
   updateError: null,
-  protocolRequest: null,
 }));
 
 /** Show immediate feedback and prevent duplicate requests throughout shutdown. */
@@ -96,12 +91,6 @@ export function subscribeToEvents(
     on(INSTALLER_UPDATE_DISMISSED, () => {
       if (useInstallerStore.getState().updateApplying) return;
       useInstallerStore.setState({ updateDismissed: true });
-    }),
-  );
-
-  unsubs.push(
-    on(INSTALLER_PROTOCOL_LAUNCH_REQUESTED, (payload) => {
-      useInstallerStore.setState({ protocolRequest: payload });
     }),
   );
 
