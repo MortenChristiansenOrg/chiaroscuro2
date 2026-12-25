@@ -3,7 +3,6 @@ import type { Download } from "@features/downloads/downloads.shared";
 import { useDownloadsStore } from "@features/downloads/downloads.store";
 import type { Folder } from "@features/folders/folders.shared";
 import { useFoldersStore } from "@features/folders/folders.store";
-import type { ProtocolLaunchRequestedEvent } from "@features/installer/installer.shared";
 import { useInstallerStore } from "@features/installer/installer.store";
 import { PERMISSION_INFO, type PermissionDecision } from "@features/permissions/permissions.shared";
 import { usePermissionsStore } from "@features/permissions/permissions.store";
@@ -33,7 +32,6 @@ interface StoreOverrides {
     updateApplying?: boolean;
     updateError?: string | null;
     updateDismissed: boolean;
-    protocolRequest: ProtocolLaunchRequestedEvent | null;
   };
   permissions?: {
     globalPermissions?: Record<string, PermissionDecision>;
@@ -84,7 +82,6 @@ export function LivePreview({
           updateApplying: false,
           updateError: null,
           updateDismissed: false,
-          protocolRequest: null,
         });
       if (stores?.permissions)
         usePermissionsStore.setState({

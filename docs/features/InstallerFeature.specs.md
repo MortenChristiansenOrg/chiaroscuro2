@@ -62,10 +62,12 @@ acquiring the single-instance lock or creating Chromium sessions.
 ### External Protocol Handling
 
 - When web content navigates to a non-standard protocol (e.g. `slack://open`), intercept before launching.
-- Show a confirmation dialog: "Allow [origin] to open [protocol]://...?" with Allow/Deny.
-- User can check "Always allow [protocol] from [origin]" to skip future prompts.
-- Allowed protocol+origin pairs persisted to DataStore.
-- Denied navigations are silently dropped.
+- Ask in a native message box from the main process, modal to the browser window: "Open external application?", naming the page's origin and the link. Buttons: **Allow once**, **Always allow**, **Deny**. Deny is the default and the answer to Escape or to closing the window.
+- The prompt is native because the page's view is drawn above the browser UI: a dialog drawn in the browser UI would sit behind the page, unseen and unanswerable, while blocking the sidebar, tabs and address bar (#178). The browser UI must keep working whatever a page asks.
+- One prompt is open at a time. Requests made while it is open are dropped; the page can ask again once it is answered. An allowed launch is not waited for, so the system's own dialog for an unknown scheme does not hold up the next prompt.
+- "Always allow" skips future prompts for that protocol from that origin. Allowed protocol+origin pairs persisted to DataStore.
+- Pages with an opaque origin (local files and others whose origin is `null`) share one origin, so they are offered only Allow once and Deny, and no grant is remembered or applied for them.
+- Denied navigations are silently dropped. After Deny, the same origin is not asked about the same protocol again for 10 seconds, so a page that keeps asking cannot keep the modal prompt open and the user can close it.
 
 ### Auto-Update
 
@@ -127,8 +129,8 @@ acquiring the single-instance lock or creating Chromium sessions.
 1. Web page navigates to `someapp://action`.
 2. Chiaroscuro intercepts navigation.
 3. If protocol+origin previously allowed, launch external app immediately.
-4. Otherwise, show confirmation dialog.
-5. User allows (optionally with "always allow") or denies.
+4. Otherwise, unless a prompt is already open, ask in a native message box.
+5. User allows once, always allows, or denies.
 6. If allowed, launch external app via `shell.openExternal`.
 
 ### Release
@@ -195,7 +197,7 @@ None — this feature is background/config only, no keyboard shortcuts.
 ### Mouse interactions
 
 - **Update notification**: Click "Restart" to apply update, or dismiss icon to hide.
-- **Protocol dialog**: Click "Allow" or "Deny", optionally check "Always allow".
+- **External application prompt**: Click "Allow once", "Always allow" or "Deny" in the native message box.
 
 ### Cross-feature interactions
 
@@ -211,8 +213,6 @@ None — this feature is background/config only, no keyboard shortcuts.
 - `installer:check-for-updates` — Manually trigger update check. Payload: `undefined`.
 - `installer:apply-update` — Quit and install pending update. Payload: `undefined`.
 - `installer:dismiss-update` — Hide update notification until next check. Payload: `undefined`.
-- `installer:allow-protocol` — Allow a protocol+origin pair. Payload: `{ protocol: string; origin: string; always: boolean }`.
-- `installer:deny-protocol` — Deny a protocol launch. Payload: `{ protocol: string; origin: string }`.
 
 ### Events
 
@@ -220,7 +220,7 @@ None — this feature is background/config only, no keyboard shortcuts.
 - `installer:update-downloaded` — Update ready to install. Payload: `{ version: string }`.
 - `installer:update-not-available` — Already on latest. Payload: `undefined`.
 - `installer:update-error` — Update check, download, or installation failed. Payload: `{ message: string }`.
-- `installer:protocol-launch-requested` — External protocol intercepted, needs user decision. Payload: `{ protocol: string; origin: string; url: string }`.
+- `installer:protocol-allowed` — The user allowed a page to open an external application. Payload: `{ protocol: string; origin: string; always: boolean }`.
 - `installer:update-dismissed` — User dismissed update notification. Payload: `undefined`.
 
 ## Unresolved Issues

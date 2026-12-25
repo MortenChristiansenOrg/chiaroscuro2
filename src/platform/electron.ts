@@ -65,6 +65,7 @@ import type {
   GoBack as GoBackFromPage,
   Platform,
   PlatformDownload,
+  ProtocolPromptAnswer,
   WindowOpenTarget,
 } from "./types";
 import { isAllowedNavigation, isAllowedUrl } from "./url-policy";
@@ -74,6 +75,8 @@ import { WindowArranger } from "./window-arrangement";
 import { WindowContentFocus } from "./window-focus";
 
 const ALLOWED_EXTERNAL_SCHEMES = new Set(["http:", "https:", "mailto:"]);
+// Keeps a long link from making the external application prompt taller than the screen.
+const MAX_PROMPT_URL_LENGTH = 300;
 
 function isAllowedExternalUrl(url: string): boolean {
   try {
@@ -2846,6 +2849,45 @@ export class ElectronPlatform implements Platform {
     const win = BrowserWindow.getAllWindows().find((w) => !w.isDestroyed());
     const result = win ? await dialog.showMessageBox(win, opts) : await dialog.showMessageBox(opts);
     return result.response === 1;
+  }
+
+  async showProtocolPrompt(
+    origin: string,
+    url: string,
+    canRemember: boolean,
+  ): Promise<ProtocolPromptAnswer> {
+    const answers: ProtocolPromptAnswer[] = canRemember
+      ? ["once", "always", "deny"]
+      : ["once", "deny"];
+    const labels = { once: "Allow once", always: "Always allow", deny: "Deny" };
+    const deny = answers.indexOf("deny");
+    const site = origin && origin !== "null" ? origin : "This page";
+    const link =
+      url.length > MAX_PROMPT_URL_LENGTH ? `${url.slice(0, MAX_PROMPT_URL_LENGTH)}…` : url;
+    const win = this.getWin() ?? BrowserWindow.getAllWindows().find((w) => !w.isDestroyed());
+    // Closing the window cancels the box, so a later request can ask again.
+    const closed = new AbortController();
+    const cancel = () => closed.abort();
+    win?.once("closed", cancel);
+    const opts: Electron.MessageBoxOptions = {
+      type: "question",
+      title: "Open external application",
+      message: "Open external application?",
+      detail: `${site} wants to open this link in another application:\n\n${link}`,
+      buttons: answers.map((answer) => labels[answer]),
+      defaultId: deny,
+      cancelId: deny,
+      noLink: true,
+      signal: closed.signal,
+    };
+    try {
+      const result = win
+        ? await dialog.showMessageBox(win, opts)
+        : await dialog.showMessageBox(opts);
+      return answers[result.response] ?? "deny";
+    } finally {
+      win?.off("closed", cancel);
+    }
   }
 
   // ── Chrome extensions ─────────────────────────────────────────

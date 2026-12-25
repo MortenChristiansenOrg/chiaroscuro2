@@ -139,6 +139,13 @@ export async function startSite(onRequest?: (request: http.IncomingMessage) => v
         </script></html>`);
       return;
     }
+    if (url.pathname === "/external-app") {
+      // Like makerworld.com's "Import into Bambu Studio" link (#178).
+      response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      response.end(`<!doctype html><html lang="en"><title>External app link</title>
+        <h1>Model</h1><a href="bambustudio://open?file=https%3A%2F%2Fexample.com%2Fmodel.3mf">Import into Bambu Studio</a></html>`);
+      return;
+    }
     if (url.pathname === "/failure") {
       response.writeHead(503);
       response.end("Intentional fixture failure");
