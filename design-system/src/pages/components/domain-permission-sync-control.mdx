@@ -1,0 +1,81 @@
+---
+title: Domain Permission Sync Control
+---
+
+import { ComponentPreview } from "../../components/ComponentPreview"
+import { DomainPermissionSyncControl } from "@features/permissions/permission-sync.renderer"
+
+# Domain Permission Sync Control
+
+## Overview
+
+`DomainPermissionSyncControl` in `src/features/permissions/permission-sync.renderer.tsx` sits at the end of the Permissions section of a domain's settings page. It overrides **Sync domain permissions** for this domain on this machine: sync its permission decisions, don't sync them, or use the setting. Overrides are never synced.
+
+## Anatomy
+
+1. **Sync permissions** setting label.
+2. Description of what happens to this domain's decisions now: they sync, they sync once this machine is connected to Sync, or they stay on this machine.
+3. Select: **Use Settings (sync / don't sync)**, **Sync**, **Don't sync**. The first option names what the setting currently does.
+4. Inline alert when the choice can't be saved.
+
+## Visual Preview
+
+<ComponentPreview label="Following Settings, which syncs">
+  <DomainPermissionSyncControl domain="example.com" connected={true} settings={{ global: false, domains: true, overrides: {} }} />
+</ComponentPreview>
+
+<ComponentPreview label="Overridden to not sync">
+  <DomainPermissionSyncControl domain="bank.example" connected={true} settings={{ global: false, domains: true, overrides: { "bank.example": false } }} />
+</ComponentPreview>
+
+<ComponentPreview label="Overridden to sync while not connected">
+  <DomainPermissionSyncControl domain="example.com" connected={false} settings={{ global: false, domains: false, overrides: { "example.com": true } }} />
+</ComponentPreview>
+
+<ComponentPreview label="Address that can't sync">
+  <DomainPermissionSyncControl domain="[::1]" connected={true} settings={{ global: false, domains: true, overrides: {} }} />
+</ComponentPreview>
+
+## Visual Specs
+
+| Property | Token / value |
+|---|---|
+| Layout | Shared `SettingItem` |
+| Select | Shared `settingsSelectStyle` (`--input` border, `--radius-sm`, `--text-sm`) |
+| Description | `--text-sm`, `--content-text-secondary` |
+| Error | `--destructive` |
+
+## States
+
+- **Loading**: "Loading…" until the main process reports the settings.
+- **Saving**: the select is disabled until the save finishes.
+- **Can't sync**: addresses that aren't plain hostnames (such as `[::1]`) show a disabled select and explain that only plain hostnames sync.
+- **Save failure**: inline `role="alert"`; the select shows the saved choice.
+
+The select is the shared settings select, so its states match every other settings select:
+
+| State | Background | Text | Border | Other |
+|---|---|---|---|---|
+| Default | `--background` | `--foreground`, `--text-sm` | `--input` | `--radius-sm`, min width 12rem |
+| Hover / active / pressed | unchanged | unchanged | unchanged | native select behavior |
+| Selected | unchanged | the chosen option's text | unchanged | — |
+| Disabled (saving, can't sync) | unchanged | unchanged | unchanged | native disabled appearance, default cursor |
+| Focus-visible | unchanged | unchanged | unchanged | no outline (shared settings select style) |
+
+No shadow in any state.
+
+## Behavior
+
+Choosing sends `permissions:set-domain-sync` (`sync: true`, `false`, or `null` for Use Settings). The select reflects `permissions:sync-changed`, including changes to the setting made in Settings.
+
+## Keyboard & Focus
+
+Tab focuses the select; arrow keys choose an option.
+
+## Accessibility
+
+The select is labelled **Sync permissions for &lt;domain&gt;** (visually hidden label); the visible setting label and description describe it. Errors use `role="alert"`.
+
+## Related
+
+[Permission Sync Controls](/components/permission-sync-controls) holds the setting this overrides.

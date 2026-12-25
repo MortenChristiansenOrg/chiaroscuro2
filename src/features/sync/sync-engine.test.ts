@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   createFakeAppDataService,
   FAKE_APP_DATA_KEY,
@@ -586,6 +586,168 @@ describe("SyncEngine", () => {
     expect(service.value(NS, "two")).toEqual({ css: "b" });
     await a.engine.run();
     expect(service.value(NS, "two")).toEqual({ css: "again" });
+  });
+
+  it("doesn't upload an older version of an item edited here during the run", async () => {
+    const service = createFakeAppDataService();
+    const holder: { a?: ReturnType<typeof machine> } = {};
+    const a = machine({
+      ...service,
+      fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        // Edited while the run uploads an earlier item.
+        if (init?.method === "PUT" && String(input).includes("key=first"))
+          holder.a?.items.set("two", { decision: "deny" });
+        return service.fetch(input, init);
+      }) as typeof fetch,
+    });
+    holder.a = a;
+    a.items.set("first", { css: "a" });
+    a.items.set("two", { decision: "allow" });
+    await a.engine.run();
+    expect(service.value(NS, "two")).toBeUndefined();
+    await a.engine.run();
+    expect(service.value(NS, "two")).toEqual({ decision: "deny" });
+  });
+
+  it("saves history forgotten while an earlier save is being written", async () => {
+    const service = createFakeAppDataService();
+    let tracked = true;
+    let release: () => void = () => {};
+    let hold = false;
+    let writing = false;
+    const written: PersistedSyncState[] = [];
+    const items = new Map<string, JsonValue>([["one", { css: "a" }]]);
+    const engine = new SyncEngine(
+      createAppDataClient({
+        url: "https://sync.example",
+        apiKey: FAKE_APP_DATA_KEY,
+        fetch: service.fetch,
+      }),
+      [
+        {
+          namespace: NS,
+          describe: (key) => key,
+          read: () => (tracked ? new Map(items) : new Map()),
+          tracks: () => tracked,
+          parse: (_key, value) => value,
+          async apply() {},
+        },
+      ],
+      { service: "https://sync.example", records: {} },
+      async (state) => {
+        const copy = structuredClone(state);
+        if (hold) {
+          writing = true;
+          await new Promise<void>((resolve) => (release = resolve));
+        }
+        written.push(copy);
+      },
+    );
+    hold = true;
+    const run = engine.run();
+    await vi.waitFor(() => expect(writing).toBe(true));
+    tracked = false;
+    expect(engine.forgetUntracked()).toBe(true);
+    hold = false;
+    release();
+    await run;
+    await engine.saveHistory();
+    expect(written.at(-1)?.records).toEqual({});
+  });
+
+  it("forgets the history of items no longer tracked at once, so tracking again can't remove them", async () => {
+    const service = createFakeAppDataService();
+    const a = machine(service);
+    let tracked = true;
+    const source = (a.engine as unknown as { sources: SyncSource[] }).sources[0] as SyncSource;
+    const read = source.read;
+    source.read = (previous) => (tracked ? read(previous) : new Map());
+    source.tracks = () => tracked;
+    a.items.set("one", { css: "a" });
+    await a.engine.run();
+    tracked = false;
+    expect(a.engine.forgetUntracked()).toBe(true);
+    await a.engine.saveHistory();
+    expect(a.saved.at(-1)?.records).toEqual({});
+    expect(a.engine.forgetUntracked()).toBe(false);
+    // Removed here while untracked, then tracked again before any run.
+    a.items.delete("one");
+    tracked = true;
+    await a.engine.run();
+    expect(service.value(NS, "one")).toEqual({ css: "a" });
+    expect(a.items.get("one")).toEqual({ css: "a" });
+  });
+
+  it("doesn't record an upload that finishes after its item stopped being tracked", async () => {
+    const service = createFakeAppDataService();
+    const holder: { a?: ReturnType<typeof machine> } = {};
+    let tracked = true;
+    const a = machine({
+      ...service,
+      fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        // Turned off while the upload is under way.
+        if (init?.method === "PUT" && tracked && holder.a?.items.get("one")) {
+          const { css } = holder.a.items.get("one") as { css: string };
+          if (css === "b") {
+            tracked = false;
+            expect(holder.a.engine.forgetUntracked()).toBe(true);
+          }
+        }
+        return service.fetch(input, init);
+      }) as typeof fetch,
+    });
+    holder.a = a;
+    const source = (a.engine as unknown as { sources: SyncSource[] }).sources[0] as SyncSource;
+    const read = source.read;
+    source.read = (previous) => (tracked ? read(previous) : new Map());
+    source.tracks = () => tracked;
+    a.items.set("one", { css: "a" });
+    await a.engine.run();
+    a.items.set("one", { css: "b" });
+    await a.engine.run();
+    expect(service.value(NS, "one")).toEqual({ css: "b" });
+    await a.engine.saveHistory();
+    expect(a.saved.at(-1)?.records).toEqual({});
+    // Removed here while untracked, then tracked again before any run: a first sync.
+    a.items.delete("one");
+    tracked = true;
+    await a.engine.run();
+    expect(service.value(NS, "one")).toEqual({ css: "b" });
+    expect(a.items.get("one")).toEqual({ css: "b" });
+  });
+
+  it("records an item tracked again during a run before the run reaches it", async () => {
+    const service = createFakeAppDataService();
+    const holder: { a?: ReturnType<typeof machine>; toggle?: boolean } = {};
+    let tracked = true;
+    const a = machine({
+      ...service,
+      fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        // Turned off and on again while the run lists the service.
+        if (holder.toggle && String(input).includes("/v1/entries")) {
+          holder.toggle = false;
+          tracked = false;
+          expect(holder.a?.engine.forgetUntracked()).toBe(true);
+          tracked = true;
+        }
+        return service.fetch(input, init);
+      }) as typeof fetch,
+    });
+    holder.a = a;
+    const source = (a.engine as unknown as { sources: SyncSource[] }).sources[0] as SyncSource;
+    const read = source.read;
+    source.read = (previous) => (tracked ? read(previous) : new Map());
+    source.tracks = () => tracked;
+    a.items.set("one", { css: "a" });
+    await a.engine.run();
+    holder.toggle = true;
+    await a.engine.run();
+    expect(holder.toggle).toBe(false);
+    expect(a.state.records[`${NS}/one`]).toMatchObject({ base: { css: "a" } });
+    // Synced again since tracking resumed, so removing it here removes it everywhere.
+    a.items.delete("one");
+    await a.engine.run();
+    expect(service.value(NS, "one")).toBeNull();
   });
 
   it("settles a conflict even when saving history afterwards fails", async () => {

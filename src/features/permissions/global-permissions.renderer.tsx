@@ -4,6 +4,7 @@ import {
   settingsCategoryHeadingStyle,
   settingsSelectStyle,
 } from "../../renderer/src/components/SettingsLayout";
+import { PermissionSyncControls } from "./permission-sync.renderer";
 import {
   getPermissionInfo,
   PERMISSIONS_RESET_GLOBAL,
@@ -11,6 +12,10 @@ import {
   type PermissionDecision,
 } from "./permissions.shared";
 import { loadGlobalPermissions, usePermissionsStore } from "./permissions.store";
+
+/** What finds the permission sync settings when searching Settings. */
+const SYNC_SEARCH_TEXT =
+  "sync permissions: sync global permissions, sync domain permissions, machines";
 
 export function GlobalPermissionRow({
   permission,
@@ -201,7 +206,10 @@ export function GlobalPermissionsSection({
     .filter((key) => key !== "unknown" && !Object.hasOwn(permissions, key) && matches(key))
     .sort(byLabel);
 
-  if (query && !configured.length && !unconfigured.length)
+  const syncMatches = !query || SYNC_SEARCH_TEXT.includes(query);
+  const permissionsMatch = !query || configured.length > 0 || unconfigured.length > 0;
+
+  if (!permissionsMatch && !syncMatches)
     return showEmptyState ? (
       <p style={{ color: "var(--muted-foreground)" }}>
         No settings match &ldquo;{searchQuery}&rdquo;
@@ -215,7 +223,7 @@ export function GlobalPermissionsSection({
         Choose a permission to allow or deny everywhere. Global choices appear read only in domain
         settings. Reset restores site decisions.
       </p>
-      {error ? (
+      {!permissionsMatch ? null : error ? (
         <p role="alert">{error}</p>
       ) : !loaded ? (
         <p>Loading permissions...</p>
@@ -235,6 +243,7 @@ export function GlobalPermissionsSection({
           )}
         </>
       )}
+      {syncMatches && <PermissionSyncControls />}
     </section>
   );
 }

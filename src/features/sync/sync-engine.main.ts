@@ -147,10 +147,16 @@ export class SyncEngine {
   /** Service items this machine doesn't sync, per namespace, as of the last run. */
   private readonly available = new Map<string, Map<string, JsonValue>>();
   private stopped = false;
+  /**
+   * Items whose history `forgetUntracked` dropped since their tracking was last checked in the
+   * current operation. A request or apply already under way then mustn't record them again.
+   */
+  private readonly dropped = new Set<string>();
   /** Local items as the last run read them (JSON; `null` when absent), by id. */
   private lastRead: Map<string, string> | undefined;
-  /** Whether history changed since it was last saved. */
-  private dirty = false;
+  /** Changes to history so far, and how many of them are saved. */
+  private changes = 0;
+  private savedChanges = 0;
 
   constructor(
     private readonly client: AppDataClient,
@@ -193,6 +199,33 @@ export class SyncEngine {
       }
     }
     return false;
+  }
+
+  /**
+   * Forget the history of items their source no longer tracks, now rather than at the next run.
+   * Tracking that is turned off and on again before a run would otherwise keep the old history,
+   * and a change made meanwhile, such as a removal, would sync as if it had been tracked.
+   * Returns whether anything was forgotten; `saveHistory` saves it.
+   */
+  forgetUntracked(): boolean {
+    let forgot = false;
+    for (const source of this.sources) {
+      if (!source.tracks) continue;
+      const prefix = `${source.namespace}/`;
+      for (const id of [...Object.keys(this.state.records), ...this.issues.keys()]) {
+        if (!id.startsWith(prefix) || this.tracks(source, id.slice(prefix.length))) continue;
+        if (id in this.state.records) forgot = true;
+        this.dropped.add(id);
+        this.forget(id);
+        this.clear(id);
+      }
+    }
+    return forgot;
+  }
+
+  /** Save history if it changed; a failed save is retried after the next run. */
+  async saveHistory(): Promise<void> {
+    await this.save();
   }
 
   /** Disconnecting stops a run at its next step; nothing changes or saves after that. */
@@ -252,6 +285,7 @@ export class SyncEngine {
    * they haven't changed, as when the user asks, in case the service's limits changed.
    */
   async run(options: { retryRefused?: boolean } = {}): Promise<void> {
+    this.dropped.clear();
     try {
       if (options.retryRefused) this.refused.clear();
       await this.checkHistory();
@@ -322,9 +356,11 @@ export class SyncEngine {
 
   /** Save history if it changed; a failed save is retried after the next run. */
   private async save() {
-    if (this.stopped || !this.dirty) return;
+    if (this.stopped || this.changes === this.savedChanges) return;
+    // History forgotten while the save is written, as when syncing is turned off, stays to save.
+    const changes = this.changes;
     await this.persist(this.state);
-    this.dirty = false;
+    this.savedChanges = changes;
   }
 
   /**
@@ -348,7 +384,7 @@ export class SyncEngine {
       } catch (error) {
         if (error instanceof AppDataError && error.code === "READ_ONLY") {
           this.state.readOnly = true;
-          this.dirty = true;
+          this.changes++;
           return undefined;
         }
         // A service that refuses the marker still syncs, without history to trust.
@@ -363,7 +399,7 @@ export class SyncEngine {
     if (marker !== this.state.marker) {
       this.forgetAll();
       this.state.marker = marker;
-      this.dirty = true;
+      this.changes++;
     }
     return marker;
   }
@@ -377,7 +413,7 @@ export class SyncEngine {
     this.refused.clear();
     this.conflicts.clear();
     this.available.clear();
-    this.dirty = true;
+    this.changes++;
   }
 
   /**
@@ -406,6 +442,7 @@ export class SyncEngine {
    * locally, which creates the item, and remember it as synced.
    */
   async add(namespace: string, key: string): Promise<void> {
+    this.dropped.clear();
     const { source } = this.locate(`${namespace}/${key}`);
     const id = `${namespace}/${key}`;
     if ((await this.currentMarker()) !== this.state.marker)
@@ -438,6 +475,7 @@ export class SyncEngine {
     keep: "this-machine" | "other-machine",
     version: string,
   ): Promise<void> {
+    this.dropped.clear();
     const seen = this.conflicts.get(id);
     if (!seen) throw new Error("This conflict was already resolved.");
     const changed = () => new Error("It changed again while you were choosing. Review it again.");
@@ -489,6 +527,7 @@ export class SyncEngine {
         await this.save();
         return;
       }
+      this.dropped.delete(id);
       if (jsonEqual(value, seen.remoteValue))
         this.record(id, seen.remoteRevision, seen.remoteValue, seen.remote);
       else if (value !== null) {
@@ -531,6 +570,8 @@ export class SyncEngine {
       this.clear(id);
       return;
     }
+    // Tracked again since an earlier forget: from here on it syncs like a first sync.
+    this.dropped.delete(id);
     let record: SyncRecord | undefined = this.state.records[id];
     const previous = record?.base ?? record?.known ?? null;
     let remoteValue: JsonValue | null = null;
@@ -676,13 +717,13 @@ export class SyncEngine {
     if (this.readOnly) return;
     const sent = JSON.stringify(value);
     if (this.refused.get(id) === sent) return;
-    // Recreated here since the run read it: removing it everywhere would be wrong. The next
-    // run uploads it.
-    if (value === null && this.read(source).has(key)) return;
     // Only a saved version uploads: after a crash, an unsaved one would read as edits undone.
     if (!(await this.saved(source, id, label, "not-uploaded"))) return;
     // Stopped syncing here while earlier items synced, or while saving.
     if (!this.tracks(source, key)) return;
+    // Changed here since the run read it, including recreated after a removal: sending the
+    // older version, even briefly, would be wrong. The next run uploads the current one.
+    if (!jsonEqual(this.read(source).get(key) ?? null, value)) return;
     try {
       this.guard();
       const entry =
@@ -705,7 +746,7 @@ export class SyncEngine {
       }
       if (error instanceof AppDataError && error.code === "READ_ONLY") {
         this.state.readOnly = true;
-        this.dirty = true;
+        this.changes++;
         return;
       }
       if (!isItemError(error)) throw error;
@@ -723,6 +764,8 @@ export class SyncEngine {
 
   private record(id: string, revision: number, base: JsonValue | null, remote: string) {
     this.guard();
+    // Stopped syncing while this operation waited: syncing it again starts like a first sync.
+    if (this.dropped.has(id)) return;
     const current = this.state.records[id];
     if (
       current?.revision === revision &&
@@ -732,13 +775,13 @@ export class SyncEngine {
       return;
     const known = base === null ? (current?.base ?? current?.known) : undefined;
     this.state.records[id] = { revision, base, remote, ...(known != null ? { known } : {}) };
-    this.dirty = true;
+    this.changes++;
   }
 
   private forget(id: string) {
     if (!(id in this.state.records)) return;
     delete this.state.records[id];
-    this.dirty = true;
+    this.changes++;
   }
 
   private issue(

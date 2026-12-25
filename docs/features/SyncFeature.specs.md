@@ -4,7 +4,8 @@
 
 Sync keeps domain customizations the same on every machine the user connects: domain CSS
 and whether it is enabled, domain navigation rules, and website scripts. It also syncs the
-workspaces the user chooses: their tabs, folders and tab customizations. It uses the
+workspaces the user chooses: their tabs, folders and tab customizations. When the user turns
+it on, it syncs permission choices too: global ones, each domain's, or both. It uses the
 user's own deployment of the neighbouring `app-data-service` project, a private store of
 JSON documents with revisions. Sync is optional and off until a machine is connected.
 
@@ -15,8 +16,10 @@ JSON documents with revisions. Sync is optional and off until a machine is conne
 - **Key**: A per-machine key (`ads_…`) created in the service's admin page. Keys are
   read/write or read-only and can expire or be revoked there.
 - **Item**: One synced thing, stored as one document: a domain's customization (namespace
-  `domains`, key = hostname), a website script (namespace `scripts`, key = script id) or a
-  synced workspace (namespace `workspaces`, key = the workspace's sync id).
+  `domains`, key = hostname), a website script (namespace `scripts`, key = script id), a
+  synced workspace (namespace `workspaces`, key = the workspace's sync id), a global permission
+  choice (namespace `global-permissions`, key = permission) or a domain's permission decision
+  (namespace `domain-permissions`, key = `<hostname>/<permission>`).
 - **Synced workspace**: A workspace the user marked as synced on one machine. Other machines
   sync it only once the user adds it there.
 - **Base**: The version of an item this machine last agreed with the service, with its revision.
@@ -85,8 +88,9 @@ JSON documents with revisions. Sync is optional and off until a machine is conne
   another machine syncs isn't applied here, but listed as available to add. A workspace that
   stops syncing here, or is deleted here, keeps its history out of the next run: its absence
   is never read as a removal, and the service and other machines keep it.
-- An item removed here is only removed on the service if it's still absent when the
-  removal is sent; one recreated meanwhile syncs on the next run.
+- An item is only uploaded, or removed on the service, if it's still the version the run read
+  when it is sent; one changed or recreated meanwhile syncs on the next run, so an older
+  version never reaches other machines, even briefly.
 - Connecting with another key keeps the current connection, and its saved key, until the
   new key's history has loaded and the new key is saved; a replacement cancelled after
   saving puts the previous key back. Disconnecting shows Not connected once the key is
@@ -186,6 +190,41 @@ JSON documents with revisions. Sync is optional and off until a machine is conne
   removed elsewhere in the meantime can come back, as the first sync combines both sides
   without knowing what was removed.
 
+## Synced permissions
+
+- Settings → Permissions has **Sync global permissions** and **Sync domain permissions**, both
+  off by default. They only take effect while this machine is connected. Both settings, and the
+  overrides below, are saved on this machine only and never synced.
+- Sync global permissions syncs every global permission choice, one item per permission.
+- Sync domain permissions syncs every domain's permission decisions, one item per decision. A
+  domain's settings page overrides the setting for that domain: **Sync** or **Don't sync**; **Use
+  Settings** removes the override, and the domain follows the setting again. Domains that aren't
+  plain hostnames don't sync.
+- While a choice syncs, adding, changing or removing it here does the same on every machine
+  that syncs it, and the other way round. Removals are tombstones, as for other items.
+  Another machine's removal of a device permission (USB, serial, HID, Bluetooth) also forgets
+  this machine's device grants for that domain, as revoking it here does. On each machine,
+  global choices still take precedence over domain decisions.
+- A choice changed differently on two machines is a conflict for that one choice ("Global
+  Fullscreen permission", "Camera permission on example.com"). It's listed and settled under
+  Needs attention like any other item; until then this machine keeps using its own choice.
+- Turning a setting off, or setting a domain to Don't sync, works like stopping a synced
+  workspace: choices stay as they are here, the service and other machines keep theirs, and
+  their history is forgotten (and saved) as soon as the setting changes, also when the setting
+  is turned back on before the next sync, so their absence is never read as a removal. Changes
+  made meanwhile stay on this machine. History of choices that stopped syncing while this
+  machine wasn't connected is forgotten when it connects.
+- Turning a setting on again, or connecting with it on, syncs those choices as for the first
+  time: a choice only on one side is added to the other, a choice that differs is a conflict,
+  and a choice removed elsewhere but still here is a conflict ("Still on this machine, but
+  removed on another"). Nothing is removed anywhere, so a choice removed here while syncing was
+  off comes back from the service.
+- An applied choice is saved to disk before it counts as synced; when saving fails, the
+  previous choice is put back, unless it was changed here meanwhile, and the next run tries
+  again. A local choice uploads only once it is saved.
+- Permission choices sync only once they have loaded at startup; a run before then fails
+  instead of reading them as removed.
+
 ## Documents
 
 Documents carry `schemaVersion: 1`.
@@ -200,6 +239,11 @@ Documents carry `schemaVersion: 1`.
   order, customTitle: string | null, fixedAddressDisabled } } }`. Keys are ids (letters,
   digits, `_` and `-`). Every folder's parent and every tab's folder exist, and folders don't
   nest in themselves. Icons over 16 KB aren't synced.
+- `global-permissions/<permission>`: `{ schemaVersion, permission, decision: "allow" | "deny" }`.
+- `domain-permissions/<hostname>/<permission>`: `{ schemaVersion, domain, permission, decision:
+  "allow" | "deny" }`. The key is sent URL-encoded, as every key is.
+- Permission names start with a letter and hold up to 64 letters, digits, `_` and `-`, as the
+  names Electron uses (`clipboard-read`, `midiSysex`); choices for other names stay local.
 
 The AI "Restore previous CSS" snapshot stays local.
 
@@ -253,6 +297,15 @@ and the debug server's command history redacts it.
 1. Right-click the synced workspace and select Stop syncing workspace.
 2. Nothing changes in the workspace; changes here and elsewhere no longer reach each other.
 
+### Sync permission choices
+
+1. Open Settings → Permissions and turn on Sync global permissions, Sync domain permissions,
+   or both.
+2. Do the same on the other machines. The next sync combines each machine's choices; any
+   choice that differs is listed under Needs attention in Settings → Sync.
+3. To keep one domain's decisions on this machine, open its domain settings and set Sync
+   permissions to Don't sync.
+
 ### Disconnect
 
 1. Select Disconnect, then Stop syncing in the confirmation (or Cancel).
@@ -283,6 +336,10 @@ and the debug server's command history redacts it.
   `tabs:updated`, `folders:changed`, `tab-customization:changed`) trigger a sync shortly after
   if a synced workspace changed. The workspace switcher's context menu starts and stops syncing
   workspaces and adds synced workspaces.
+- Permission requests provide global permission choices and domain permission decisions,
+  apply other machines' versions, and hold the settings that choose which of them sync. Their
+  changes (`permissions:global-changed`, `permissions:changed`) and changes to those settings
+  (`permissions:sync-changed`) trigger a sync shortly after.
 - The settings store reports settings that were missing or unreadable at startup.
 - Settings shows the Sync section and finds it when searching for sync.
 
@@ -317,5 +374,7 @@ Contracts are in `src/features/sync/sync.contracts.ts`.
 
 - [SyncSettingsSection](../../src/features/sync/SyncSettingsSection.tsx)
 - [SyncIssueList](../../src/features/sync/SyncIssueList.tsx)
+- [PermissionSyncControls and DomainPermissionSyncControl](../../src/features/permissions/permission-sync.renderer.tsx)
+  (which permission choices sync)
 - [WorkspaceSwitcher](../../src/features/workspaces/workspaces.renderer.tsx) (sync actions in
   its context menu)

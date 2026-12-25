@@ -10,6 +10,11 @@ import {
   type FakeAppDataService,
 } from "../../test-utils/fake-app-data-service";
 import { DOMAIN_CSS_CHANGED } from "../domain-css/domain-css.shared";
+import {
+  PERMISSIONS_CHANGED,
+  PERMISSIONS_GLOBAL_CHANGED,
+  PERMISSIONS_SYNC_CHANGED,
+} from "../permissions/permissions.shared";
 import { AppDataError, type JsonValue } from "./app-data-client.main";
 import { jsonEqual } from "./merge.main";
 import feature, { describeSyncError, type SyncDeps } from "./sync.main";
@@ -329,6 +334,67 @@ describe("sync feature", () => {
     const afterDownload = lists();
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(lists()).toBe(afterDownload);
+  });
+
+  it("syncs soon after permission choices or their sync settings change", async () => {
+    const service = createFakeAppDataService();
+    const { commands, items, events } = setup(service);
+    await commands.send("sync:connect", { url: URL, apiKey: FAKE_APP_DATA_KEY });
+    await commands.send("sync:now", {});
+    const changes: [string, () => void][] = [
+      [
+        "sync-settings",
+        () =>
+          events.emit(PERMISSIONS_SYNC_CHANGED, { global: true, domains: false, overrides: {} }),
+      ],
+      [
+        "global",
+        () =>
+          events.emit(PERMISSIONS_GLOBAL_CHANGED, { permissions: {}, availablePermissions: [] }),
+      ],
+      [
+        "domain",
+        () => events.emit(PERMISSIONS_CHANGED, { domain: "example.com", permissions: {} }),
+      ],
+    ];
+    for (const [key, emit] of changes) {
+      items.set(key, { css: key });
+      emit();
+      await vi.waitFor(() => expect(service.value("domains", key)).toEqual({ css: key }));
+    }
+  });
+
+  it("downloads soon after permission sync is turned on, even with nothing to upload", async () => {
+    const service = createFakeAppDataService();
+    const { commands, items, events } = setup(service, undefined, { changeDelayMs: 30 });
+    await commands.send("sync:connect", { url: URL, apiKey: FAKE_APP_DATA_KEY });
+    await commands.send("sync:now", {});
+    service.write("domains", "example.com", { css: "remote" });
+    events.emit(PERMISSIONS_SYNC_CHANGED, { global: true, domains: false, overrides: {} });
+    await vi.waitFor(() => expect(items.get("example.com")).toEqual({ css: "remote" }));
+  });
+
+  it("forgets the history of items that stop syncing as soon as permission sync settings change", async () => {
+    const service = createFakeAppDataService();
+    const items = new Map<string, JsonValue>([["one", { css: "a" }]]);
+    let tracked = true;
+    const source: SyncSource = {
+      namespace: "domains",
+      describe: (key) => key,
+      read: () => (tracked ? new Map(items) : new Map()),
+      tracks: () => tracked,
+      parse: (_key, value) => value,
+      async apply() {},
+    };
+    const { commands, events, directory } = setup(service, undefined, { sources: [source] });
+    await commands.send("sync:connect", { url: URL, apiKey: FAKE_APP_DATA_KEY });
+    await commands.send("sync:now", {});
+    const history = () =>
+      Object.keys(JSON.parse(fs.readFileSync(path.join(directory, "state.json"), "utf8")).records);
+    expect(history()).toEqual(["domains/one"]);
+    tracked = false;
+    events.emit(PERMISSIONS_SYNC_CHANGED, { global: false, domains: false, overrides: {} });
+    await vi.waitFor(() => expect(history()).toEqual([]));
   });
 
   it("forgets sync history after lost settings even when the key can't be read", async () => {

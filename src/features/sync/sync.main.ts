@@ -15,6 +15,12 @@ import {
 } from "../domain-scripts/domain-scripts.shared";
 import { FOLDERS_CHANGED, type FoldersEvents } from "../folders/folders.shared";
 import {
+  PERMISSIONS_CHANGED,
+  PERMISSIONS_GLOBAL_CHANGED,
+  PERMISSIONS_SYNC_CHANGED,
+  type PermissionsEvents,
+} from "../permissions/permissions.shared";
+import {
   TAB_CUSTOMIZATION_CHANGED,
   type TabCustomizationEvents,
 } from "../tab-customization/tab-customization.shared";
@@ -43,6 +49,10 @@ type AllEvents = SyncEvents &
   Pick<DomainCssEvents, typeof DOMAIN_CSS_CHANGED | typeof DOMAIN_NAVIGATION_CHANGED> &
   Pick<DomainScriptsEvents, typeof DOMAIN_SCRIPTS_CHANGED> &
   Pick<FoldersEvents, typeof FOLDERS_CHANGED> &
+  Pick<
+    PermissionsEvents,
+    typeof PERMISSIONS_CHANGED | typeof PERMISSIONS_GLOBAL_CHANGED | typeof PERMISSIONS_SYNC_CHANGED
+  > &
   Pick<TabCustomizationEvents, typeof TAB_CUSTOMIZATION_CHANGED> &
   Pick<TabsEvents, typeof TABS_LIST_CHANGED | typeof TABS_UPDATED> &
   Pick<WorkspacesEvents, typeof WORKSPACES_LIST_CHANGED>;
@@ -121,6 +131,8 @@ export default defineFeature<SyncDeps, void>({
     let pollTimer: ReturnType<typeof setInterval> | undefined;
     let changeTimer: ReturnType<typeof setTimeout> | undefined;
     let firstChangeAt: number | undefined;
+    /** A run is due when the change timer fires, whether or not anything changed here. */
+    let runAnyway = false;
     let showSyncing = false;
     let failures = 0;
     let nextPollAt = 0;
@@ -205,23 +217,36 @@ export default defineFeature<SyncDeps, void>({
       if (now() >= nextPollAt) void sync();
     }
 
-    /** Sync a local change after a short pause, and at the latest 10 seconds after the first. */
-    function syncSoon() {
+    /**
+     * Sync a local change after a short pause, and at the latest 10 seconds after the first.
+     * `always` runs even without local changes, as when items start syncing: the service may
+     * have versions to download.
+     */
+    function syncSoon(always = false) {
       if (!engine) return;
+      if (always) runAnyway = true;
       clearTimeout(changeTimer);
       firstChangeAt ??= now();
       const wait = Math.max(0, Math.min(changeDelay, firstChangeAt + 10_000 - now()));
       changeTimer = setTimeout(() => {
         firstChangeAt = undefined;
-        let changed = true;
+        let changed = runAnyway;
+        runAnyway = false;
         try {
           // Changes this machine just applied from the service need no run of their own.
-          changed = engine?.hasLocalChanges() ?? false;
+          changed ||= engine?.hasLocalChanges() ?? false;
         } catch {
           // Let the run report why local data couldn't be read.
+          changed = true;
         }
         if (changed) void sync();
       }, wait);
+    }
+
+    function forgetUntracked() {
+      const current = engine;
+      if (current?.forgetUntracked())
+        void enqueue(() => current.saveHistory()).catch(logError("sync", "save history"));
     }
 
     /** Stop syncing at once: in-flight requests abort and nothing saves afterwards. */
@@ -235,6 +260,7 @@ export default defineFeature<SyncDeps, void>({
       pollTimer = undefined;
       changeTimer = undefined;
       firstChangeAt = undefined;
+      runAnyway = false;
       failures = 0;
       nextPollAt = 0;
     }
@@ -267,6 +293,8 @@ export default defineFeature<SyncDeps, void>({
       });
       abort = controller;
       engine = new SyncEngine(client, sources, persisted, files.saveState, now);
+      // History of items that stopped syncing while this machine wasn't connected.
+      forgetUntracked();
       state = {
         ...structuredClone(DISCONNECTED_SYNC_STATE),
         connected: true,
@@ -301,8 +329,17 @@ export default defineFeature<SyncDeps, void>({
       TABS_LIST_CHANGED,
       TABS_UPDATED,
       WORKSPACES_LIST_CHANGED,
+      // Permission choices.
+      PERMISSIONS_CHANGED,
+      PERMISSIONS_GLOBAL_CHANGED,
     ] as const)
-      subscriptions.push(events.on(name, syncSoon));
+      subscriptions.push(events.on(name, () => syncSoon()));
+    // Choices that start syncing may only be on the service, so this runs even without local
+    // changes.
+    subscriptions.push(events.on(PERMISSIONS_SYNC_CHANGED, () => syncSoon(true)));
+    // Items that stop syncing lose their history at once, so turning syncing back on before
+    // the next run can't send a change made meanwhile, such as a removal.
+    subscriptions.push(events.on(PERMISSIONS_SYNC_CHANGED, forgetUntracked));
 
     commands.handle("sync:get-state", async () => snapshot());
 

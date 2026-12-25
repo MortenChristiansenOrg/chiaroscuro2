@@ -6,6 +6,7 @@ import {
   settingsCategoryHeadingStyle,
 } from "../../renderer/src/components/SettingsLayout";
 import { SETTINGS_OPEN } from "../settings/settings.shared";
+import { DomainPermissionSyncControl } from "./permission-sync.renderer";
 import {
   getPermissionInfo,
   PERMISSIONS_GET_DOMAIN,
@@ -170,6 +171,8 @@ export function PermissionsSection({ domain }: { domain: string }) {
           />
         ))
       )}
+
+      <DomainPermissionSyncControl domain={domain} />
     </section>
   );
 }

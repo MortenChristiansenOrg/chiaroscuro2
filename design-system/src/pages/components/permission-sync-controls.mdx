@@ -1,0 +1,77 @@
+---
+title: Permission Sync Controls
+---
+
+import { ComponentPreview } from "../../components/ComponentPreview"
+import { PermissionSyncControls } from "@features/permissions/permission-sync.renderer"
+
+# Permission Sync Controls
+
+## Overview
+
+`PermissionSyncControls` in `src/features/permissions/permission-sync.renderer.tsx` sits at the end of [Global Permissions](/components/global-permissions) in application Settings → Permissions. It turns **Sync global permissions** and **Sync domain permissions** on or off for this machine. Both are off by default, are never synced themselves, and only work while this machine is connected to Sync.
+
+## Anatomy
+
+1. **Sync permissions** subheading, labelling the group.
+2. Note: works while connected to Sync, and turning a setting off keeps every machine's choices as they are. While this machine isn't connected, the note says the settings take effect once it is.
+3. Two [Setting Items](/components/settings-page), each with a [Permission Sync Switch](/components/permission-sync-switch).
+4. Inline alert when a change can't be saved.
+
+## Visual Preview
+
+<ComponentPreview label="Connected, domain permissions syncing">
+  <PermissionSyncControls connected={true} settings={{ global: false, domains: true, overrides: {} }} />
+</ComponentPreview>
+
+<ComponentPreview label="Not connected to Sync">
+  <PermissionSyncControls connected={false} settings={{ global: true, domains: false, overrides: {} }} />
+</ComponentPreview>
+
+## Visual Specs
+
+| Property | Token / value |
+|---|---|
+| Subheading | `--text-sm`, weight 500, `--foreground` |
+| Note | `--text-sm`, `--content-text-secondary` |
+| Setting rows | Shared `SettingItem` (label `--text-base` 500, description `--text-sm` `--content-text-secondary`, 0.75rem vertical padding) |
+| Error | `--destructive` |
+| Spacing | 1rem above the group, 0.25rem between the subheading and note |
+
+## States
+
+- **Loading**: "Loading…" until the main process reports the settings. Previews pass `settings` instead.
+- **Load failure**: an alert replaces the switches.
+- **Saving**: both switches are `aria-disabled` and ignore clicks until the save finishes, keeping focus.
+- **Save failure**: inline `role="alert"`; the switch keeps its saved state.
+
+The controls themselves have no hover, pressed or selected treatment. Each switch follows the [Permission Sync Switch](/components/permission-sync-switch) state ladder:
+
+| State | Presentation |
+|---|---|
+| Loading | **Loading…** in `--text-sm` `--content-text-secondary` |
+| Load failure | Alert in `--destructive` replaces the switches |
+| Not connected | Note says the settings take effect once connected; switches still work |
+| Default / selected / hover / pressed / focus-visible | Per switch, see [Permission Sync Switch](/components/permission-sync-switch) |
+| Saving | Both switches in the switch's saving state |
+| Save failure | Inline alert in `--destructive`; switch shows the saved state |
+
+## Variants
+
+Previews pass `settings` and `connected`; the app reads the permissions store, which follows Sync's `sync:changed` event and `sync:get-state` command for the connection.
+
+## Behavior
+
+Each switch sends `permissions:set-sync` and reflects `permissions:sync-changed`, so every open Settings page agrees. Searching Settings for sync, global, domain or permissions shows the controls; searching for a permission name hides them.
+
+## Keyboard & Focus
+
+Tab reaches each switch; Enter or Space toggles it. Focus stays on the switch while saving.
+
+## Accessibility
+
+A labelled group (`role="group"`, named by the subheading) holding two native buttons with `role="switch"`, `aria-checked` and stable names. Saving uses `aria-disabled`. Errors use `role="alert"`.
+
+## Layout & Composition
+
+Rendered inside `section#settings-permissions` after the global choices. Overrides per domain are made with the [Domain Permission Sync Control](/components/domain-permission-sync-control).
