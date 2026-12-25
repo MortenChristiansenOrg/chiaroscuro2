@@ -278,16 +278,21 @@ export async function applySyncedDomainDecision(
   return true;
 }
 
-/** Save every permission choice durably, or throw: sync uploads only saved choices. */
-export async function flushPermissions(): Promise<void> {
-  requireLoaded();
-  await deps.dataStore.setSettings(
-    {
-      [GLOBAL_SETTINGS_KEY]: Object.fromEntries(globalDecisions),
-      [SETTINGS_KEY]: serializedDecisions(),
-    },
-    { durable: true },
-  );
+/**
+ * Save every permission choice durably, or throw: sync uploads only saved choices. Waits for
+ * global changes being saved, so it can't write an older global snapshot over a newer one.
+ */
+export function flushPermissions(): Promise<void> {
+  return queueGlobal(async () => {
+    requireLoaded();
+    await deps.dataStore.setSettings(
+      {
+        [GLOBAL_SETTINGS_KEY]: Object.fromEntries(globalDecisions),
+        [SETTINGS_KEY]: serializedDecisions(),
+      },
+      { durable: true },
+    );
+  });
 }
 
 export default defineFeature<PermissionsDeps>({

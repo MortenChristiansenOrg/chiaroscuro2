@@ -5,7 +5,7 @@ import { MemoryDataStore } from "../../data/memory-store";
 import type { TabId } from "../../shared/types";
 import { createMockPlatform } from "../../test-utils";
 import type { PermissionsDeps } from "./permissions.main";
-import feature from "./permissions.main";
+import feature, { flushPermissions } from "./permissions.main";
 import {
   PERMISSIONS_CHANGED,
   PERMISSIONS_GET_DOMAIN,
@@ -744,6 +744,29 @@ describe("global permissions", () => {
     ]);
     expect(await dataStore.getSetting("permissions-global-decisions")).toEqual({
       notifications: "deny",
+    });
+  });
+
+  it("saves a global choice being saved before saving every choice for sync", async () => {
+    const { commands, dataStore, deps } = setup();
+    await feature.start?.(deps);
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const setSetting = dataStore.setSetting.bind(dataStore);
+    const save = vi.spyOn(dataStore, "setSetting").mockImplementationOnce(async (...args) => {
+      await setSetting(...args);
+      await held;
+    });
+    const change = commands.send(PERMISSIONS_SET_GLOBAL, {
+      permission: "fullscreen",
+      decision: "allow",
+    });
+    await vi.waitFor(() => expect(save).toHaveBeenCalled());
+    const flush = flushPermissions();
+    release();
+    await Promise.all([change, flush]);
+    expect(await dataStore.getSetting("permissions-global-decisions")).toEqual({
+      fullscreen: "allow",
     });
   });
 
