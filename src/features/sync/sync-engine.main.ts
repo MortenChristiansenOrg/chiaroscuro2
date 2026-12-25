@@ -149,8 +149,9 @@ export class SyncEngine {
   private stopped = false;
   /** Local items as the last run read them (JSON; `null` when absent), by id. */
   private lastRead: Map<string, string> | undefined;
-  /** Whether history changed since it was last saved. */
-  private dirty = false;
+  /** Changes to history so far, and how many of them are saved. */
+  private changes = 0;
+  private savedChanges = 0;
 
   constructor(
     private readonly client: AppDataClient,
@@ -348,9 +349,11 @@ export class SyncEngine {
 
   /** Save history if it changed; a failed save is retried after the next run. */
   private async save() {
-    if (this.stopped || !this.dirty) return;
+    if (this.stopped || this.changes === this.savedChanges) return;
+    // History forgotten while the save is written, as when syncing is turned off, stays to save.
+    const changes = this.changes;
     await this.persist(this.state);
-    this.dirty = false;
+    this.savedChanges = changes;
   }
 
   /**
@@ -374,7 +377,7 @@ export class SyncEngine {
       } catch (error) {
         if (error instanceof AppDataError && error.code === "READ_ONLY") {
           this.state.readOnly = true;
-          this.dirty = true;
+          this.changes++;
           return undefined;
         }
         // A service that refuses the marker still syncs, without history to trust.
@@ -389,7 +392,7 @@ export class SyncEngine {
     if (marker !== this.state.marker) {
       this.forgetAll();
       this.state.marker = marker;
-      this.dirty = true;
+      this.changes++;
     }
     return marker;
   }
@@ -403,7 +406,7 @@ export class SyncEngine {
     this.refused.clear();
     this.conflicts.clear();
     this.available.clear();
-    this.dirty = true;
+    this.changes++;
   }
 
   /**
@@ -731,7 +734,7 @@ export class SyncEngine {
       }
       if (error instanceof AppDataError && error.code === "READ_ONLY") {
         this.state.readOnly = true;
-        this.dirty = true;
+        this.changes++;
         return;
       }
       if (!isItemError(error)) throw error;
@@ -758,13 +761,13 @@ export class SyncEngine {
       return;
     const known = base === null ? (current?.base ?? current?.known) : undefined;
     this.state.records[id] = { revision, base, remote, ...(known != null ? { known } : {}) };
-    this.dirty = true;
+    this.changes++;
   }
 
   private forget(id: string) {
     if (!(id in this.state.records)) return;
     delete this.state.records[id];
-    this.dirty = true;
+    this.changes++;
   }
 
   private issue(

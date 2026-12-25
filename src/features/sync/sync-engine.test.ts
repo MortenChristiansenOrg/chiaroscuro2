@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   createFakeAppDataService,
   FAKE_APP_DATA_KEY,
@@ -607,6 +607,52 @@ describe("SyncEngine", () => {
     expect(service.value(NS, "two")).toBeUndefined();
     await a.engine.run();
     expect(service.value(NS, "two")).toEqual({ decision: "deny" });
+  });
+
+  it("saves history forgotten while an earlier save is being written", async () => {
+    const service = createFakeAppDataService();
+    let tracked = true;
+    let release: () => void = () => {};
+    let hold = false;
+    let writing = false;
+    const written: PersistedSyncState[] = [];
+    const items = new Map<string, JsonValue>([["one", { css: "a" }]]);
+    const engine = new SyncEngine(
+      createAppDataClient({
+        url: "https://sync.example",
+        apiKey: FAKE_APP_DATA_KEY,
+        fetch: service.fetch,
+      }),
+      [
+        {
+          namespace: NS,
+          describe: (key) => key,
+          read: () => (tracked ? new Map(items) : new Map()),
+          tracks: () => tracked,
+          parse: (_key, value) => value,
+          async apply() {},
+        },
+      ],
+      { service: "https://sync.example", records: {} },
+      async (state) => {
+        const copy = structuredClone(state);
+        if (hold) {
+          writing = true;
+          await new Promise<void>((resolve) => (release = resolve));
+        }
+        written.push(copy);
+      },
+    );
+    hold = true;
+    const run = engine.run();
+    await vi.waitFor(() => expect(writing).toBe(true));
+    tracked = false;
+    expect(engine.forgetUntracked()).toBe(true);
+    hold = false;
+    release();
+    await run;
+    await engine.saveHistory();
+    expect(written.at(-1)?.records).toEqual({});
   });
 
   it("forgets the history of items no longer tracked at once, so tracking again can't remove them", async () => {
