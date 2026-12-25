@@ -259,8 +259,13 @@ export interface Platform {
   /**
    * Ask in a native box, modal to the browser window, whether a page may open a link in an
    * external application. A native box shows above the page, which covers the browser's own UI.
+   * Offers "Always allow" only when `canRemember`.
    */
-  showProtocolPrompt(origin: string, url: string): Promise<ProtocolPromptAnswer>;
+  showProtocolPrompt(
+    origin: string,
+    url: string,
+    canRemember: boolean,
+  ): Promise<ProtocolPromptAnswer>;
 
   // Device permissions (USB, Serial, HID, Bluetooth)
   onDeviceSelected(callback: (deviceType: string, origin: string) => void): void;

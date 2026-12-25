@@ -35,6 +35,9 @@ interface Deps {
 const ALLOWED_PROTOCOLS_KEY = "installer:allowed-protocols";
 const CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000; // 4 hours
 const INITIAL_CHECK_DELAY_MS = 3_000;
+// After Deny, a site is not asked about the same protocol again for this long, so a page that
+// keeps asking cannot hold the modal prompt open and the user can close it.
+const DENIED_PROTOCOL_QUIET_MS = 10_000;
 
 interface AllowedProtocolEntry {
   protocol: string;
@@ -46,6 +49,8 @@ let allowedProtocols: AllowedProtocolEntry[] = [];
 let protocolPromptOpen = false;
 // Changes on teardown, so an answer to a prompt opened before it is ignored.
 let protocolGeneration = 0;
+// When each recently denied protocol+origin may be asked about again.
+const deniedProtocols = new Map<string, number>();
 let checkTimer: ReturnType<typeof setInterval> | undefined;
 let initialCheckTimer: ReturnType<typeof setTimeout> | undefined;
 let stopProtocolListener: (() => void) | undefined;
@@ -60,6 +65,14 @@ let updateGeneration = 0;
 /** Make a key for protocol+origin lookups. */
 function protocolKey(protocol: string, origin: string): string {
   return `${protocol}\0${origin}`;
+}
+
+/**
+ * Whether "Always allow" can be remembered for a page's origin. Local files and other opaque
+ * origins all report "null", so a grant for one would cover them all.
+ */
+function canRememberOrigin(origin: string): boolean {
+  return origin !== "" && origin !== "null";
 }
 
 export default defineFeature<Deps>({
@@ -114,7 +127,11 @@ export default defineFeature<Deps>({
     }
 
     // Listen for protocol navigations from web content
-    const allowedSet = new Set(allowedProtocols.map((e) => protocolKey(e.protocol, e.origin)));
+    const allowedSet = new Set(
+      allowedProtocols
+        .filter((e) => canRememberOrigin(e.origin))
+        .map((e) => protocolKey(e.protocol, e.origin)),
+    );
     const openExternal = (url: string) =>
       platform.openExternalApproved(url).catch(logError("installer", "open external"));
 
@@ -122,18 +139,25 @@ export default defineFeature<Deps>({
     // could not be seen or answered, while it blocked the browser UI (#178).
     const askToOpen = async (protocol: string, origin: string, url: string) => {
       const generation = protocolGeneration;
-      const answer = await platform.showProtocolPrompt(origin, url);
-      if (generation !== protocolGeneration || answer === "deny") return;
-      const always = answer === "always";
-      if (always && !allowedSet.has(protocolKey(protocol, origin))) {
-        allowedSet.add(protocolKey(protocol, origin));
+      const canRemember = canRememberOrigin(origin);
+      const answer = await platform.showProtocolPrompt(origin, url, canRemember);
+      if (generation !== protocolGeneration) return;
+      const key = protocolKey(protocol, origin);
+      if (answer === "deny") {
+        deniedProtocols.set(key, Date.now() + DENIED_PROTOCOL_QUIET_MS);
+        return;
+      }
+      const always = answer === "always" && canRemember;
+      if (always && !allowedSet.has(key)) {
+        allowedSet.add(key);
         allowedProtocols.push({ protocol, origin });
         void dataStore
           .setSetting(ALLOWED_PROTOCOLS_KEY, allowedProtocols)
           .catch(logError("installer", "persist allowed protocols"));
       }
       events.emit(INSTALLER_PROTOCOL_ALLOWED, { protocol, origin, always });
-      await openExternal(url);
+      // Not awaited: the launch can wait on the system's own dialog, and the next request may ask.
+      void openExternal(url);
     };
 
     stopProtocolListener = platform.onProtocolRequest((url, origin) => {
@@ -143,12 +167,14 @@ export default defineFeature<Deps>({
       } catch {
         return; // Invalid URL — ignore
       }
-      if (allowedSet.has(protocolKey(protocol, origin))) {
+      const key = protocolKey(protocol, origin);
+      if (allowedSet.has(key)) {
         // Auto-allow previously approved protocol+origin
         void openExternal(url);
         return;
       }
-      if (protocolPromptOpen) return;
+      if (protocolPromptOpen || (deniedProtocols.get(key) ?? 0) > Date.now()) return;
+      deniedProtocols.delete(key);
       protocolPromptOpen = true;
       const generation = protocolGeneration;
       void askToOpen(protocol, origin, url)
@@ -296,6 +322,7 @@ export default defineFeature<Deps>({
     allowedProtocols = [];
     protocolGeneration++;
     protocolPromptOpen = false;
+    deniedProtocols.clear();
     checkForUpdates = undefined;
     initializeUpdates = undefined;
     restoreUpdateSupport?.();

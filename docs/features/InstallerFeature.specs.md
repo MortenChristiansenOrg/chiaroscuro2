@@ -64,9 +64,10 @@ acquiring the single-instance lock or creating Chromium sessions.
 - When web content navigates to a non-standard protocol (e.g. `slack://open`), intercept before launching.
 - Ask in a native message box from the main process, modal to the browser window: "Open external application?", naming the page's origin and the link. Buttons: **Allow once**, **Always allow**, **Deny**. Deny is the default and the answer to Escape or to closing the window.
 - The prompt is native because the page's view is drawn above the browser UI: a dialog drawn in the browser UI would sit behind the page, unseen and unanswerable, while blocking the sidebar, tabs and address bar (#178). The browser UI must keep working whatever a page asks.
-- One prompt is open at a time. Requests made while it is open are dropped; the page can ask again once it is answered.
+- One prompt is open at a time. Requests made while it is open are dropped; the page can ask again once it is answered. An allowed launch is not waited for, so the system's own dialog for an unknown scheme does not hold up the next prompt.
 - "Always allow" skips future prompts for that protocol from that origin. Allowed protocol+origin pairs persisted to DataStore.
-- Denied navigations are silently dropped.
+- Pages with an opaque origin (local files and others whose origin is `null`) share one origin, so they are offered only Allow once and Deny, and no grant is remembered or applied for them.
+- Denied navigations are silently dropped. After Deny, the same origin is not asked about the same protocol again for 10 seconds, so a page that keeps asking cannot keep the modal prompt open and the user can close it.
 
 ### Auto-Update
 

@@ -84,7 +84,7 @@ When dismissed (`updateDismissed: true`) or no pending update, the component ret
 
 - **Update notification** — appears when `installer:update-available` event fires (showing download progress); transitions to "ready" when `installer:update-downloaded` fires. Re-appears on each new update even if previously dismissed.
 - **Applying an update** — Restart and Dismiss disable immediately. Pending state survives command acknowledgement and component remounts until the app exits. Command rejection or an updater error restores Restart, displays the error, and allows retrying the downloaded installer. The spinner respects reduced-motion preferences. Verify the UI/IPC flow with `bun run verify:app --grep 'downloaded update'`; the scenario simulates updater outcomes without installing software.
-- **External application prompt** — native message box; one is open at a time, and requests made while it is open are dropped. **Always allow** persists the protocol+origin pair so future requests from the same origin open without asking.
+- **External application prompt** — native message box; one is open at a time, and requests made while it is open are dropped. **Always allow** persists the protocol+origin pair so future requests from the same origin open without asking; local files are offered only **Allow once** and **Deny**. After **Deny**, the same site is not asked about the same protocol for 10 seconds.
 
 ---
 

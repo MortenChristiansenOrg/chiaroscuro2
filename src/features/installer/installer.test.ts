@@ -136,6 +136,7 @@ describe("installer feature", () => {
       expect(platform.showProtocolPrompt).toHaveBeenCalledExactlyOnceWith(
         "https://example.com",
         "slack://open/channel",
+        true,
       );
       expect(platform.openExternalApproved).not.toHaveBeenCalled();
       await settle();
@@ -147,15 +148,61 @@ describe("installer feature", () => {
       expect(platform.showProtocolPrompt).toHaveBeenCalledTimes(2);
     });
 
-    it("does not open when denied", async () => {
+    it("does not open when denied, and lets the site ask again only after a quiet period", async () => {
       const { deps, platform } = setup();
-      vi.mocked(platform.showProtocolPrompt).mockResolvedValueOnce("deny");
+      vi.mocked(platform.showProtocolPrompt).mockResolvedValue("deny");
       await feature.start(deps);
 
       protocolCallback?.("bambustudio://open?file=model.3mf", "https://makerworld.com");
       await settle();
-
       expect(platform.openExternalApproved).not.toHaveBeenCalled();
+
+      // A page retrying right away cannot reopen the modal prompt.
+      protocolCallback?.("bambustudio://open?file=model.3mf", "https://makerworld.com");
+      await vi.advanceTimersByTimeAsync(9_000);
+      protocolCallback?.("bambustudio://open?file=model.3mf", "https://makerworld.com");
+      expect(platform.showProtocolPrompt).toHaveBeenCalledOnce();
+      // Other sites and protocols still ask.
+      protocolCallback?.("bambustudio://open", "https://other.example");
+      expect(platform.showProtocolPrompt).toHaveBeenCalledTimes(2);
+      await settle();
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      protocolCallback?.("bambustudio://open?file=model.3mf", "https://makerworld.com");
+      expect(platform.showProtocolPrompt).toHaveBeenCalledTimes(3);
+    });
+
+    it("never remembers always allow for local files and other opaque origins", async () => {
+      const { deps, dataStore, platform } = setup();
+      dataStore.getSetting.mockResolvedValueOnce([{ protocol: "slack", origin: "null" }]);
+      vi.mocked(platform.showProtocolPrompt).mockResolvedValue("always");
+      await feature.start(deps);
+
+      protocolCallback?.("slack://open", "null");
+      expect(platform.showProtocolPrompt).toHaveBeenCalledExactlyOnceWith(
+        "null",
+        "slack://open",
+        false,
+      );
+      await settle();
+      expect(platform.openExternalApproved).toHaveBeenCalledWith("slack://open");
+      expect(dataStore.setSetting).not.toHaveBeenCalled();
+
+      protocolCallback?.("slack://open", "null");
+      expect(platform.showProtocolPrompt).toHaveBeenCalledTimes(2);
+    });
+
+    it("asks again while an allowed launch is still waiting on the system", async () => {
+      const { deps, platform } = setup();
+      vi.mocked(platform.showProtocolPrompt).mockResolvedValue("once");
+      vi.mocked(platform.openExternalApproved).mockReturnValueOnce(new Promise(() => {}));
+      await feature.start(deps);
+
+      protocolCallback?.("missingapp://open", "https://example.com");
+      await settle();
+      protocolCallback?.("slack://open", "https://example.com");
+
+      expect(platform.showProtocolPrompt).toHaveBeenCalledTimes(2);
     });
 
     it("remembers always allow for that protocol+origin only", async () => {

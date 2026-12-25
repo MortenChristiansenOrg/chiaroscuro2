@@ -2851,8 +2851,16 @@ export class ElectronPlatform implements Platform {
     return result.response === 1;
   }
 
-  async showProtocolPrompt(origin: string, url: string): Promise<ProtocolPromptAnswer> {
-    const answers: ProtocolPromptAnswer[] = ["once", "always", "deny"];
+  async showProtocolPrompt(
+    origin: string,
+    url: string,
+    canRemember: boolean,
+  ): Promise<ProtocolPromptAnswer> {
+    const answers: ProtocolPromptAnswer[] = canRemember
+      ? ["once", "always", "deny"]
+      : ["once", "deny"];
+    const labels = { once: "Allow once", always: "Always allow", deny: "Deny" };
+    const deny = answers.indexOf("deny");
     const site = origin && origin !== "null" ? origin : "This page";
     const link =
       url.length > MAX_PROMPT_URL_LENGTH ? `${url.slice(0, MAX_PROMPT_URL_LENGTH)}…` : url;
@@ -2866,9 +2874,9 @@ export class ElectronPlatform implements Platform {
       title: "Open external application",
       message: "Open external application?",
       detail: `${site} wants to open this link in another application:\n\n${link}`,
-      buttons: ["Allow once", "Always allow", "Deny"],
-      defaultId: 2,
-      cancelId: 2,
+      buttons: answers.map((answer) => labels[answer]),
+      defaultId: deny,
+      cancelId: deny,
       noLink: true,
       signal: closed.signal,
     };
