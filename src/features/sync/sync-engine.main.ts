@@ -195,6 +195,32 @@ export class SyncEngine {
     return false;
   }
 
+  /**
+   * Forget the history of items their source no longer tracks, now rather than at the next run.
+   * Tracking that is turned off and on again before a run would otherwise keep the old history,
+   * and a change made meanwhile, such as a removal, would sync as if it had been tracked.
+   * Returns whether anything was forgotten; `saveHistory` saves it.
+   */
+  forgetUntracked(): boolean {
+    let forgot = false;
+    for (const source of this.sources) {
+      if (!source.tracks) continue;
+      const prefix = `${source.namespace}/`;
+      for (const id of [...Object.keys(this.state.records), ...this.issues.keys()]) {
+        if (!id.startsWith(prefix) || this.tracks(source, id.slice(prefix.length))) continue;
+        if (id in this.state.records) forgot = true;
+        this.forget(id);
+        this.clear(id);
+      }
+    }
+    return forgot;
+  }
+
+  /** Save history if it changed; a failed save is retried after the next run. */
+  async saveHistory(): Promise<void> {
+    await this.save();
+  }
+
   /** Disconnecting stops a run at its next step; nothing changes or saves after that. */
   stop() {
     this.stopped = true;
@@ -676,13 +702,13 @@ export class SyncEngine {
     if (this.readOnly) return;
     const sent = JSON.stringify(value);
     if (this.refused.get(id) === sent) return;
-    // Recreated here since the run read it: removing it everywhere would be wrong. The next
-    // run uploads it.
-    if (value === null && this.read(source).has(key)) return;
     // Only a saved version uploads: after a crash, an unsaved one would read as edits undone.
     if (!(await this.saved(source, id, label, "not-uploaded"))) return;
     // Stopped syncing here while earlier items synced, or while saving.
     if (!this.tracks(source, key)) return;
+    // Changed here since the run read it, including recreated after a removal: sending the
+    // older version, even briefly, would be wrong. The next run uploads the current one.
+    if (!jsonEqual(this.read(source).get(key) ?? null, value)) return;
     try {
       this.guard();
       const entry =

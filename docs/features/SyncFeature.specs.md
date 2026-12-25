@@ -88,8 +88,9 @@ JSON documents with revisions. Sync is optional and off until a machine is conne
   another machine syncs isn't applied here, but listed as available to add. A workspace that
   stops syncing here, or is deleted here, keeps its history out of the next run: its absence
   is never read as a removal, and the service and other machines keep it.
-- An item removed here is only removed on the service if it's still absent when the
-  removal is sent; one recreated meanwhile syncs on the next run.
+- An item is only uploaded, or removed on the service, if it's still the version the run read
+  when it is sent; one changed or recreated meanwhile syncs on the next run, so an older
+  version never reaches other machines, even briefly.
 - Connecting with another key keeps the current connection, and its saved key, until the
   new key's history has loaded and the new key is saved; a replacement cancelled after
   saving puts the previous key back. Disconnecting shows Not connected once the key is
@@ -209,8 +210,10 @@ JSON documents with revisions. Sync is optional and off until a machine is conne
   Needs attention like any other item; until then this machine keeps using its own choice.
 - Turning a setting off, or setting a domain to Don't sync, works like stopping a synced
   workspace: choices stay as they are here, the service and other machines keep theirs, and
-  their history is kept out of the next run, so their absence is never read as a removal.
-  Changes made meanwhile stay on this machine.
+  their history is forgotten (and saved) as soon as the setting changes, also when the setting
+  is turned back on before the next sync, so their absence is never read as a removal. Changes
+  made meanwhile stay on this machine. History of choices that stopped syncing while this
+  machine wasn't connected is forgotten when it connects.
 - Turning a setting on again, or connecting with it on, syncs those choices as for the first
   time: a choice only on one side is added to the other, a choice that differs is a conflict,
   and a choice removed elsewhere but still here is a conflict ("Still on this machine, but

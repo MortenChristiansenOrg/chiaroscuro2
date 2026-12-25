@@ -588,6 +588,50 @@ describe("SyncEngine", () => {
     expect(service.value(NS, "two")).toEqual({ css: "again" });
   });
 
+  it("doesn't upload an older version of an item edited here during the run", async () => {
+    const service = createFakeAppDataService();
+    const holder: { a?: ReturnType<typeof machine> } = {};
+    const a = machine({
+      ...service,
+      fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        // Edited while the run uploads an earlier item.
+        if (init?.method === "PUT" && String(input).includes("key=first"))
+          holder.a?.items.set("two", { decision: "deny" });
+        return service.fetch(input, init);
+      }) as typeof fetch,
+    });
+    holder.a = a;
+    a.items.set("first", { css: "a" });
+    a.items.set("two", { decision: "allow" });
+    await a.engine.run();
+    expect(service.value(NS, "two")).toBeUndefined();
+    await a.engine.run();
+    expect(service.value(NS, "two")).toEqual({ decision: "deny" });
+  });
+
+  it("forgets the history of items no longer tracked at once, so tracking again can't remove them", async () => {
+    const service = createFakeAppDataService();
+    const a = machine(service);
+    let tracked = true;
+    const source = (a.engine as unknown as { sources: SyncSource[] }).sources[0] as SyncSource;
+    const read = source.read;
+    source.read = (previous) => (tracked ? read(previous) : new Map());
+    source.tracks = () => tracked;
+    a.items.set("one", { css: "a" });
+    await a.engine.run();
+    tracked = false;
+    expect(a.engine.forgetUntracked()).toBe(true);
+    await a.engine.saveHistory();
+    expect(a.saved.at(-1)?.records).toEqual({});
+    expect(a.engine.forgetUntracked()).toBe(false);
+    // Removed here while untracked, then tracked again before any run.
+    a.items.delete("one");
+    tracked = true;
+    await a.engine.run();
+    expect(service.value(NS, "one")).toEqual({ css: "a" });
+    expect(a.items.get("one")).toEqual({ css: "a" });
+  });
+
   it("settles a conflict even when saving history afterwards fails", async () => {
     const service = createFakeAppDataService();
     const a = machine(service);

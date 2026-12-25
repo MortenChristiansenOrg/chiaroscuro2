@@ -388,7 +388,8 @@ export default defineFeature<PermissionsDeps>({
       const write = syncWrite.then(async () => {
         const next = update(structuredClone(syncSettings));
         if (JSON.stringify(next) === JSON.stringify(syncSettings)) return;
-        await deps.dataStore.setSetting(SYNC_SETTINGS_KEY, next);
+        // A failed save must show: an opt-out that silently reverts at restart would sync.
+        await deps.dataStore.setSetting(SYNC_SETTINGS_KEY, next, { durable: true });
         syncSettings = next;
         deps.events.emit(PERMISSIONS_SYNC_CHANGED, structuredClone(next));
       });

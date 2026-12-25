@@ -14,7 +14,8 @@ import {
 import { loadGlobalPermissions, usePermissionsStore } from "./permissions.store";
 
 /** What finds the permission sync settings when searching Settings. */
-const SYNC_SEARCH_TEXT = "sync permissions global domain machines";
+const SYNC_SEARCH_TEXT =
+  "sync permissions: sync global permissions, sync domain permissions, machines";
 
 export function GlobalPermissionRow({
   permission,

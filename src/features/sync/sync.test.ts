@@ -364,6 +364,29 @@ describe("sync feature", () => {
     }
   });
 
+  it("forgets the history of items that stop syncing as soon as permission sync settings change", async () => {
+    const service = createFakeAppDataService();
+    const items = new Map<string, JsonValue>([["one", { css: "a" }]]);
+    let tracked = true;
+    const source: SyncSource = {
+      namespace: "domains",
+      describe: (key) => key,
+      read: () => (tracked ? new Map(items) : new Map()),
+      tracks: () => tracked,
+      parse: (_key, value) => value,
+      async apply() {},
+    };
+    const { commands, events, directory } = setup(service, undefined, { sources: [source] });
+    await commands.send("sync:connect", { url: URL, apiKey: FAKE_APP_DATA_KEY });
+    await commands.send("sync:now", {});
+    const history = () =>
+      Object.keys(JSON.parse(fs.readFileSync(path.join(directory, "state.json"), "utf8")).records);
+    expect(history()).toEqual(["domains/one"]);
+    tracked = false;
+    events.emit(PERMISSIONS_SYNC_CHANGED, { global: false, domains: false, overrides: {} });
+    await vi.waitFor(() => expect(history()).toEqual([]));
+  });
+
   it("forgets sync history after lost settings even when the key can't be read", async () => {
     const service = createFakeAppDataService();
     const first = setup(service);

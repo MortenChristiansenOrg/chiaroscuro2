@@ -174,6 +174,28 @@ describe("global permission sync", () => {
     expect(engine.state.records).toEqual({});
   });
 
+  it("doesn't send a reset made while off when turned on again before a run", async () => {
+    const { engine, service, send, globalPermissions } = await setup();
+    await send(PERMISSIONS_SET_SYNC, { global: true });
+    await send(PERMISSIONS_SET_GLOBAL, { permission: "fullscreen", decision: "allow" });
+    await engine.run();
+    await send(PERMISSIONS_SET_SYNC, { global: false });
+    // What the sync feature does when the settings change.
+    engine.forgetUntracked();
+    await send(PERMISSIONS_RESET_GLOBAL, { permission: "fullscreen" });
+    await send(PERMISSIONS_SET_SYNC, { global: true });
+    await engine.run();
+    expect(service.value(GLOBAL, "fullscreen")).toEqual(globalDoc("fullscreen", "allow"));
+    expect(await globalPermissions()).toEqual({ fullscreen: "allow" });
+  });
+
+  it("shows a failed save of a sync setting instead of pretending it saved", async () => {
+    const { send, dataStore } = await setup();
+    dataStore.failDurable = true;
+    await expect(send(PERMISSIONS_SET_SYNC, { global: true })).rejects.toThrow("ENOSPC");
+    expect(await send("permissions:get-sync", {})).toMatchObject({ global: false });
+  });
+
   it("combines both sides when turned on again and shows a conflict where they differ", async () => {
     const { engine, service, send, globalPermissions } = await setup();
     await send(PERMISSIONS_SET_GLOBAL, { permission: "fullscreen", decision: "allow" });

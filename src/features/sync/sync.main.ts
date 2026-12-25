@@ -234,6 +234,12 @@ export default defineFeature<SyncDeps, void>({
       }, wait);
     }
 
+    function forgetUntracked() {
+      const current = engine;
+      if (current?.forgetUntracked())
+        void enqueue(() => current.saveHistory()).catch(logError("sync", "save history"));
+    }
+
     /** Stop syncing at once: in-flight requests abort and nothing saves afterwards. */
     function stop() {
       engine?.stop();
@@ -277,6 +283,8 @@ export default defineFeature<SyncDeps, void>({
       });
       abort = controller;
       engine = new SyncEngine(client, sources, persisted, files.saveState, now);
+      // History of items that stopped syncing while this machine wasn't connected.
+      forgetUntracked();
       state = {
         ...structuredClone(DISCONNECTED_SYNC_STATE),
         connected: true,
@@ -317,6 +325,9 @@ export default defineFeature<SyncDeps, void>({
       PERMISSIONS_SYNC_CHANGED,
     ] as const)
       subscriptions.push(events.on(name, syncSoon));
+    // Items that stop syncing lose their history at once, so turning syncing back on before
+    // the next run can't send a change made meanwhile, such as a removal.
+    subscriptions.push(events.on(PERMISSIONS_SYNC_CHANGED, forgetUntracked));
 
     commands.handle("sync:get-state", async () => snapshot());
 
